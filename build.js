@@ -11,18 +11,62 @@
  *   `artifacts-browser`) continue to use ESM chunk splitting.
  *
  * Usage:
- *   npm run build        # development build with linked sourcemaps
- *   npm run build:prod   # minified production build without sourcemaps
- *   npm run watch        # incremental watch mode
+ *   npm run build                              # dev build with linked sourcemaps
+ *   npm run build:prod                         # minified production build (JS + CSS, no .map)
+ *   npm run build:prod -- --providers=google   # tree-shake out unused provider SDKs
+ *   npm run watch                              # incremental watch mode
  */
 import { build, context } from 'esbuild';
-import { cpSync, mkdirSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const watch = args.includes('--watch');
 const prod = args.includes('--prod');
 const outDir = 'dist';
+
+const VALID_PROVIDERS = ['google', 'anthropic', 'openai'];
+
+function resolveEnabledProviders() {
+  const cliArg = args.find((a) => a.startsWith('--providers=') || a.startsWith('--provider='));
+  if (cliArg) {
+    const requested = cliArg
+      .split('=')[1]
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((p) => VALID_PROVIDERS.includes(p));
+    if (requested.length > 0) return requested;
+  }
+
+  if (existsSync('config.json')) {
+    try {
+      const cfg = JSON.parse(readFileSync('config.json', 'utf8'));
+      const p = cfg?.providers;
+      if (p?.lockProvider === true && typeof p.default === 'string' && VALID_PROVIDERS.includes(p.default)) {
+        return [p.default];
+      }
+      if (Array.isArray(p?.allowed) && p.allowed.length > 0) {
+        const filtered = p.allowed.filter((x) => typeof x === 'string' && VALID_PROVIDERS.includes(x));
+        if (filtered.length > 0) return filtered;
+      }
+    } catch {
+      // ignore invalid config.json
+    }
+  }
+
+  return [...VALID_PROVIDERS];
+}
+
+const enabledProviders = resolveEnabledProviders();
+const providerDefines = {
+  __PIB_ENABLE_GOOGLE__: enabledProviders.includes('google') ? 'true' : 'false',
+  __PIB_ENABLE_ANTHROPIC__: enabledProviders.includes('anthropic') ? 'true' : 'false',
+  __PIB_ENABLE_OPENAI__: enabledProviders.includes('openai') ? 'true' : 'false',
+};
+
+if (enabledProviders.length < VALID_PROVIDERS.length) {
+  console.log(`Provider tree-shaking active: bundling only [${enabledProviders.join(', ')}]`);
+}
 
 /**
  * Strips Node-only dynamic `import()` helpers inside `@earendil-works/pi-ai`
@@ -72,8 +116,8 @@ const stripNodeDynamicImportsPlugin = {
 
     pluginBuild.onLoad(
       { filter: /@earendil-works\/pi-ai\/dist\/env-api-keys\.js$/ },
-      (args) => {
-        const src = readFileSync(args.path, 'utf8').replace(
+      (loadArgs) => {
+        const src = readFileSync(loadArgs.path, 'utf8').replace(
           /const dynamicImport = \(specifier\) => import\([^\n;]+\);/,
           'const dynamicImport = () => Promise.reject(new Error("Node builtins unavailable in browser"));',
         );
@@ -90,13 +134,14 @@ const common = {
   target: ['chrome120'],
   sourcemap: prod ? false : 'linked',
   minify: prod,
+  treeShaking: true,
+  legalComments: prod ? 'none' : 'eof',
+  drop: prod ? ['debugger'] : [],
   logLevel: 'info',
   plugins: [stripNodeDynamicImportsPlugin],
   define: {
     'import.meta.vitest': 'undefined',
-    __PIB_ENABLE_GOOGLE__: 'true',
-    __PIB_ENABLE_ANTHROPIC__: 'true',
-    __PIB_ENABLE_OPENAI__: 'true',
+    ...providerDefines,
   },
 };
 
@@ -108,11 +153,14 @@ const uiEntryPoints = [
   'src/artifacts-browser.ts',
 ];
 
-const staticAssets = [
+const cssEntryPoints = [
+  'src/chores-ui.css',
+  'src/ui-renderer.css',
+];
+
+const htmlAssets = [
   'popup.html',
   'sidepanel.html',
-  'chores-ui.css',
-  'ui-renderer.css',
   'options.html',
   'offscreen.html',
   'artifacts.html',
@@ -148,11 +196,14 @@ if (prod) {
   }
 }
 
-for (const asset of staticAssets) {
+for (const asset of htmlAssets) {
   cpSync(join('src', asset), join(outDir, asset));
 }
 
 if (watch) {
+  for (const css of cssEntryPoints) {
+    cpSync(css, join(outDir, css.replace(/^src\//, '')));
+  }
   const swCtx = await context({
     ...common,
     entryPoints: ['src/background.ts'],
@@ -201,5 +252,15 @@ if (watch) {
     outfile: join(outDir, 'sandbox.js'),
     splitting: false,
   });
+
+  await build({
+    entryPoints: cssEntryPoints,
+    outdir: outDir,
+    bundle: false,
+    minify: prod,
+    legalComments: prod ? 'none' : 'eof',
+    logLevel: 'info',
+  });
+
   console.log(`Build complete -> ${outDir}/ (service worker verified free of dynamic import())`);
 }

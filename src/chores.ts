@@ -7,7 +7,7 @@
  */
 
 import { withKeyLock } from './storage/mutex';
-import { CHORE_GALLERY, type ChoreTemplate } from './chore-gallery';
+import type { ChoreTemplate } from './chore-gallery';
 import { normalizeChoreIcon, type ChoreIconId } from './icons';
 
 export type ChoreCategory =
@@ -120,7 +120,7 @@ export interface ChorePermissionStatus {
 export const CHORES_STORAGE_KEY = '__chores_list';
 export const CHORES_SEEDED_KEY = '__chores_seeded_v1';
 export const PENDING_PERM_ACTION_KEY = '__chores_pending_perm_action';
-const CHORES_LOCK = 'chores_store';
+export const CHORES_LOCK = 'chores_store';
 
 export type PendingPermissionActionInput =
   | {
@@ -759,69 +759,6 @@ export async function rollbackChoreRoutine(choreId: string): Promise<Chore | nul
     });
     await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
     return existing[idx];
-  });
-}
-
-/**
- * Non-destructively attaches newly added gallery 0-token routines onto existing
- * installed gallery chores that do not yet have a routine configured.
- */
-export async function upgradeGalleryChoresWithoutRoutines(): Promise<number> {
-  return await withKeyLock(CHORES_LOCK, async () => {
-    const existing = await listChores();
-    let upgraded = 0;
-    const next = existing.map((chore) => {
-      if (!chore.templateId || chore.routine?.code?.trim()) {
-        return chore;
-      }
-      const tpl = CHORE_GALLERY.find((t) => t.templateId === chore.templateId);
-      if (!tpl?.routine?.code?.trim()) {
-        return chore;
-      }
-      upgraded++;
-      return normalizeChore({
-        ...chore,
-        routine: { ...tpl.routine, updatedAt: Date.now() },
-      });
-    });
-    if (upgraded > 0) {
-      await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: next });
-    }
-    return upgraded;
-  });
-}
-
-/**
- * Seeds starter chores (Sorting Hat, Duplicate Tab Sweeper & Daily Digest) on very first install.
- * They start paused (`enabled: false`) so Chrome never asks for permissions or
- * mutates tabs until the user chooses to turn them on.
- */
-export async function ensureDefaultChoresSeeded(): Promise<Chore[]> {
-  return await withKeyLock(CHORES_LOCK, async () => {
-    const stored = await chrome.storage.local.get([CHORES_STORAGE_KEY, CHORES_SEEDED_KEY]);
-    const current = Array.isArray(stored[CHORES_STORAGE_KEY])
-      ? (stored[CHORES_STORAGE_KEY] as Chore[])
-      : [];
-
-    if (stored[CHORES_SEEDED_KEY] || current.length > 0) {
-      return current.map((c) => normalizeChore(c));
-    }
-
-    const starterTemplates = CHORE_GALLERY.filter((t) =>
-      ['sorting-hat', 'dedupe-tabs', 'daily-summary'].includes(t.templateId),
-    );
-    const seeded = starterTemplates.map((tpl) => {
-      const chore = createChoreFromTemplate(tpl, false);
-      // Give stable, friendly IDs for default starters
-      chore.id = tpl.templateId;
-      return chore;
-    });
-
-    await chrome.storage.local.set({
-      [CHORES_STORAGE_KEY]: seeded,
-      [CHORES_SEEDED_KEY]: true,
-    });
-    return seeded;
   });
 }
 

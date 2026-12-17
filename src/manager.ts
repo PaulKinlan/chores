@@ -35,7 +35,7 @@ import {
   ACTIVE_UNDO_TOASTS_KEY,
   dismissUndoToastById,
   type ActiveUndoToast,
-} from './tools/action-toast';
+} from './undo-toast';
 import {
   CHORE_ICON_IDS,
   CHORE_ICONS,

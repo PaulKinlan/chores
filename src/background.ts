@@ -100,12 +100,11 @@ import {
   ACTIVE_UNDO_TOASTS_KEY,
   dismissUndoToastById,
   type ActiveUndoToast,
-} from './tools/action-toast';
+} from './undo-toast';
 import { setChromeBridgeDryRun, getChromeBridgeDryRun } from './chrome-bridge';
 import {
   CHORES_STORAGE_KEY,
   clearPendingPermissionAction,
-  ensureDefaultChoresSeeded,
   getPendingPermissionAction,
   listChores,
   getChore,
@@ -117,9 +116,12 @@ import {
   rollbackChoreRoutine,
   getChorePermissionStatus,
   parseImportedChoresJson,
-  upgradeGalleryChoresWithoutRoutines,
   type Chore,
 } from './chores';
+import {
+  ensureDefaultChoresSeeded,
+  upgradeGalleryChoresWithoutRoutines,
+} from './chore-seeding';
 import {
   choreAlarmName,
   parseChoreAlarmName,

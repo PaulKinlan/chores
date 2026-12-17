@@ -5,7 +5,7 @@
  * under Node.
  */
 
-import type { ActiveUndoToast } from './tools/action-toast';
+import type { ActiveUndoToast } from './undo-toast';
 
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
