@@ -18,26 +18,56 @@ import {
 } from './chores';
 
 /**
- * Non-destructively attaches newly added gallery 0-token routines onto existing
- * installed gallery chores that do not yet have a routine configured.
+ * Non-destructively upgrades installed gallery chores:
+ *   1. Attaches newly added gallery 0-token routines onto existing gallery chores
+ *      that do not yet have a routine configured.
+ *   2. Syncs newer `templateVersion` gallery updates onto unmodified gallery-backed
+ *      chores (preserving user-authored routines/edits and stashing `previousRoutine`
+ *      for one-click rollback).
  */
 export async function upgradeGalleryChoresWithoutRoutines(): Promise<number> {
   return await withKeyLock(CHORES_LOCK, async () => {
     const existing = await listChores();
     let upgraded = 0;
     const next = existing.map((chore) => {
-      if (!chore.templateId || chore.routine?.code?.trim()) {
+      if (!chore.templateId) {
         return chore;
       }
       const tpl = CHORE_GALLERY.find((t) => t.templateId === chore.templateId);
-      if (!tpl?.routine?.code?.trim()) {
+      if (!tpl) {
         return chore;
       }
-      upgraded++;
-      return normalizeChore({
-        ...chore,
-        routine: { ...tpl.routine, updatedAt: Date.now() },
-      });
+
+      const tplVersion = tpl.templateVersion ?? 1;
+      const choreVersion = chore.templateVersion ?? 1;
+
+      // Case 1: Installed gallery chore has no routine yet
+      if (!chore.routine?.code?.trim() && tpl.routine?.code?.trim()) {
+        upgraded++;
+        return normalizeChore({
+          ...chore,
+          templateVersion: tplVersion,
+          routine: { ...tpl.routine, updatedAt: Date.now() },
+        });
+      }
+
+      // Case 2: Gallery template bumped templateVersion and chore still uses gallery-sourced routine
+      if (tplVersion > choreVersion && (!chore.routine || chore.routine.source === 'gallery')) {
+        upgraded++;
+        const previousRoutine = chore.routine?.code?.trim()
+          ? { ...chore.routine }
+          : chore.previousRoutine;
+        return normalizeChore({
+          ...chore,
+          description: tpl.description,
+          prompt: tpl.prompt,
+          templateVersion: tplVersion,
+          ...(previousRoutine ? { previousRoutine } : {}),
+          ...(tpl.routine ? { routine: { ...tpl.routine, updatedAt: Date.now() } } : {}),
+        });
+      }
+
+      return chore;
     });
     if (upgraded > 0) {
       await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: next });

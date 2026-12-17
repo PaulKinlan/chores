@@ -26,8 +26,18 @@ export const storageSet = defineTool({
   execute: async ({ key, value }) => {
     const { fullKey, shortKey, hadPrevious, previousValue } = await writeStateValue(key, value);
 
+    // Skip recording redundant action-history rows when the stored value did not change
+    let unchanged = false;
+    if (hadPrevious) {
+      try {
+        unchanged = JSON.stringify(previousValue) === JSON.stringify(value);
+      } catch {
+        unchanged = false;
+      }
+    }
+
     const previousTooLarge = hadPrevious && exceedsUndoValueCap(previousValue);
-    if (!previousTooLarge) {
+    if (!unchanged && !previousTooLarge) {
       let detail: string;
       if (typeof value === 'object' && value !== null) {
         try {

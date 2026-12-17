@@ -1196,3 +1196,117 @@ dialog.chore-dialog::backdrop {
   color: var(--accent-text);
   margin-right: 4px;
 }
+
+/* Debug Logs & Run Inspector */
+.debug-details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 8px 10px;
+}
+
+.debug-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+
+.live-logs-list {
+  margin-top: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.live-log-row {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 11px;
+}
+
+.live-log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.live-log-time {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.live-log-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.live-log-badge.ch-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.live-log-badge.ch-tool-call,
+.live-log-badge.ch-tool-result {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.live-log-badge.ch-run-complete {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.live-log-title {
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.debug-pre {
+  margin: 5px 0 0;
+  padding: 7px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.run-final-text {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.run-details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}

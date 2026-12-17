@@ -79,6 +79,8 @@ export interface Chore {
   settings?: Record<string, unknown>;
   /** Gallery template ID if installed from the curated gallery. */
   templateId?: string;
+  /** Version of the gallery template currently synced onto this chore. */
+  templateVersion?: number;
   createdAt: number;
   updatedAt: number;
   lastRunAt?: number;
@@ -107,6 +109,7 @@ export interface ChoreDraft {
   routine?: ChoreRoutine;
   settings?: Record<string, unknown>;
   templateId?: string;
+  templateVersion?: number;
 }
 
 export interface ChorePermissionStatus {
@@ -387,6 +390,9 @@ export function normalizeChore(
     ...(previousRoutine ? { previousRoutine } : {}),
     ...(input.settings && typeof input.settings === 'object' ? { settings: input.settings } : {}),
     ...(input.templateId ? { templateId: input.templateId } : {}),
+    ...(typeof input.templateVersion === 'number' && Number.isFinite(input.templateVersion)
+      ? { templateVersion: Math.floor(input.templateVersion) }
+      : {}),
     createdAt: typeof input.createdAt === 'number' ? input.createdAt : now,
     updatedAt: typeof input.updatedAt === 'number' ? input.updatedAt : now,
     ...(typeof input.lastRunAt === 'number' ? { lastRunAt: input.lastRunAt } : {}),
@@ -403,6 +409,9 @@ export function createChoreFromTemplate(template: ChoreTemplate, enabled = false
   return normalizeChore({
     id: slugifyChoreId(template.templateId),
     templateId: template.templateId,
+    ...(typeof template.templateVersion === 'number'
+      ? { templateVersion: template.templateVersion }
+      : {}),
     name: template.name,
     icon: template.icon,
     category: template.category,

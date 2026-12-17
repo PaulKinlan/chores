@@ -57,6 +57,8 @@ import {
 } from './chore-input';
 import type { ActionHistoryEntry } from './action-history';
 import type { AuditEntry, AuditIndexEntry } from './audit';
+import type { AgentLogEvent } from './logger';
+import { formatDebugBundleMarkdown, type ChoresDebugBundle } from './debug-bundle';
 
 const COMMON_OPTIONAL_PERMS: Array<{ id: string; label: string; hint: string }> = [
   { id: 'tabs', label: 'Tabs', hint: 'List, move, pin, mute, close tabs' },
@@ -887,6 +889,76 @@ function renderAiDraft(): void {
 
 // ─── History & Undo ────────────────────────────────────────────────
 
+function formatDebugJsonPreview(val: unknown, maxChars = 8000): string {
+  try {
+    const raw = JSON.stringify(val ?? null, null, 2);
+    if (!raw) return 'null';
+    if (raw.length <= maxChars) return raw;
+    return `${raw.slice(0, maxChars)}\n... [truncated ${raw.length - maxChars} chars — use Copy Run JSON or Download Full JSON for complete output]`;
+  } catch {
+    return String(val ?? '');
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function loadLiveLogs(): Promise<void> {
+  try {
+    const res = await sendBg<{ logs?: AgentLogEvent[] }>({ type: 'get-live-logs' });
+    const logs = Array.isArray(res?.logs) ? res.logs : [];
+    $('mgr-live-logs-count').textContent = String(logs.length);
+    const listEl = $('mgr-live-logs-list');
+    if (logs.length === 0) {
+      listEl.innerHTML = `<div class="field-hint" style="padding:8px 0">No live execution events captured yet. Run a chore to inspect step-by-step telemetry here.</div>`;
+      return;
+    }
+    const recent = [...logs].reverse().slice(0, 80);
+    listEl.innerHTML = recent
+      .map((ev) => {
+        const t = new Date(ev.timestamp).toLocaleTimeString();
+        const stepTag = ev.step !== undefined ? `<span class="live-log-time">step ${ev.step + 1}</span>` : '';
+        const bodyText = ev.body ? `<pre class="debug-pre">${escapeHtml(ev.body)}</pre>` : '';
+        const dataText =
+          ev.data !== undefined
+            ? `<pre class="debug-pre">${escapeHtml(formatDebugJsonPreview(ev.data, 2000))}</pre>`
+            : '';
+        return `
+          <div class="live-log-row">
+            <div class="live-log-head">
+              <span class="live-log-time">${escapeHtml(t)}</span>
+              <span class="live-log-badge ch-${escapeHtml(ev.channel)}">${escapeHtml(ev.channel)}</span>
+              ${stepTag}
+              <span class="live-log-title">${escapeHtml(ev.title)}</span>
+            </div>
+            ${bodyText}
+            ${dataText}
+          </div>`;
+      })
+      .join('');
+  } catch {
+    // ignore
+  }
+}
+
 async function loadHistoryTab(): Promise<void> {
   const [histRes, auditRes] = await Promise.all([
     sendBg<{ ok: boolean; history?: ActionHistoryEntry[] }>({
@@ -894,6 +966,7 @@ async function loadHistoryTab(): Promise<void> {
       limit: 40,
     }),
     sendBg<AuditIndexEntry[]>({ type: 'get-audit-index' }),
+    loadLiveLogs(),
   ]);
 
   const history = histRes?.history ?? [];
@@ -985,10 +1058,25 @@ async function loadHistoryTab(): Promise<void> {
           if (!entry) {
             box.textContent = 'Detailed trace not found.';
           } else {
+            const inputTok = entry.tokens?.input ?? 0;
+            const outputTok = entry.tokens?.output ?? 0;
+            const totalTok = inputTok + outputTok;
+            const costStr = `$${(entry.tokens?.estimatedCost ?? 0).toFixed(4)}`;
+            const durMs =
+              typeof entry.finishedAt === 'number'
+                ? Math.max(0, entry.finishedAt - entry.startedAt)
+                : null;
+            const finalTextHtml =
+              entry.finalText && entry.finalText.trim()
+                ? `<div style="margin-top:6px"><div class="section-heading" style="margin:0 0 3px">Full Response</div><div class="run-final-text">${escapeHtml(entry.finalText.trim())}</div></div>`
+                : '';
             const callsHtml = (entry.toolCalls || [])
               .map(
                 (tc, idx) =>
-                  `<div style="margin-top:6px;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word"><strong>#${idx + 1} ${escapeHtml(tc.name)}</strong> (${tc.durationMs ?? 0}ms)\nargs: ${escapeHtml(JSON.stringify(tc.args ?? {}))}\nresult: ${escapeHtml(JSON.stringify(tc.result ?? tc.error ?? null).slice(0, 600))}</div>`,
+                  `<div style="margin-top:6px">
+                    <div class="field-hint"><strong>#${idx + 1} ${escapeHtml(tc.name)}</strong> (${tc.durationMs ?? 0}ms)${tc.error ? ' — error' : ''}</div>
+                    <pre class="debug-pre">args: ${escapeHtml(formatDebugJsonPreview(tc.args ?? {}, 4000))}\nresult: ${escapeHtml(formatDebugJsonPreview(tc.result ?? tc.error ?? null, 8000))}</pre>
+                  </div>`,
               )
               .join('');
             const dryActions = normalizeDryRunActions(
@@ -999,11 +1087,21 @@ async function loadHistoryTab(): Promise<void> {
                 ? `<div class="chore-last-run status-dryrun" style="margin-top:6px"><strong>Planned actions (${dryActions.length}):</strong>${renderDryRunActionsListHtml(dryActions)}</div>`
                 : '';
             box.innerHTML = `
-              <div class="field-hint">Model: ${escapeHtml(entry.provider)} / ${escapeHtml(entry.model)} · Steps: ${entry.steps ?? 0}</div>
+              <div class="run-details-header">
+                <div class="field-hint">
+                  Run <code>${escapeHtml(entry.runId)}</code> · ${escapeHtml(entry.provider)} / ${escapeHtml(entry.model)} · Steps: ${entry.steps ?? 0}${durMs !== null ? ` · ${(durMs / 1000).toFixed(1)}s` : ''} · Tokens: ${totalTok} (${inputTok} in / ${outputTok} out, ${costStr})
+                </div>
+                <button type="button" class="btn btn-xs mgr-copy-run-json">${renderUiIcon('copy', 12)} Copy Run JSON</button>
+              </div>
               ${entry.error ? `<div class="chore-last-run status-error" style="margin-top:4px">${escapeHtml(entry.error)}</div>` : ''}
+              ${finalTextHtml}
               ${dryActionsHtml}
               ${callsHtml || '<div class="field-hint" style="margin-top:4px">No tool calls recorded.</div>'}
             `;
+            box.querySelector<HTMLButtonElement>('.mgr-copy-run-json')?.addEventListener('click', async () => {
+              const ok = await copyTextToClipboard(JSON.stringify(entry, null, 2));
+              showToast(ok ? 'Copied full run JSON to clipboard' : 'Could not copy to clipboard');
+            });
           }
           box.classList.remove('hidden');
           btn.textContent = 'Hide';
@@ -1146,6 +1244,14 @@ function openEditor(chore?: Chore): void {
   ($('ed-routine-boot') as HTMLInputElement).checked = Boolean(chore?.routine?.runOnBoot);
   ($('ed-routine-code') as HTMLTextAreaElement).value = chore?.routine?.code || '';
   updateRollbackButtonVisibility(chore);
+
+  const resetTplBtn = $('btn-ed-reset-template');
+  const hasGalleryTemplate = Boolean(
+    chore?.id &&
+      chore?.templateId &&
+      CHORE_GALLERY.some((t) => t.templateId === chore.templateId),
+  );
+  resetTplBtn.classList.toggle('hidden', !hasGalleryTemplate);
 
   const dryOut = $('ed-dryrun-output');
   dryOut.classList.add('hidden');
@@ -1485,7 +1591,7 @@ async function init(): Promise<void> {
       });
     });
 
-  // History actions
+  // History & Debug Logs actions
   $('mgr-btn-undo-last').addEventListener('click', async () => {
     const res = await sendBg<{ ok: boolean; message?: string }>({ type: 'undo-chore-last-run' });
     showToast(res?.message || 'Reverted');
@@ -1495,6 +1601,94 @@ async function init(): Promise<void> {
     await sendBg({ type: 'clear-audit' });
     showToast('Audit log cleared');
     await loadHistoryTab();
+  });
+  $('mgr-btn-copy-debug').addEventListener('click', async () => {
+    const btn = $('mgr-btn-copy-debug') as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      const res = await sendBg<{ ok: boolean; bundle?: ChoresDebugBundle; error?: string }>({
+        type: 'get-debug-bundle',
+        maxRuns: 15,
+      });
+      if (!res?.ok || !res.bundle) {
+        throw new Error(res?.error || 'Could not assemble debug bundle');
+      }
+      const md = formatDebugBundleMarkdown(res.bundle);
+      const copied = await copyTextToClipboard(md);
+      showToast(
+        copied
+          ? `Copied debug report (${res.bundle.runs.length} runs, keys redacted)`
+          : 'Could not copy to clipboard',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('mgr-btn-download-debug').addEventListener('click', async () => {
+    const btn = $('mgr-btn-download-debug') as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      const res = await sendBg<{ ok: boolean; bundle?: ChoresDebugBundle; error?: string }>({
+        type: 'get-debug-bundle',
+        maxRuns: 30,
+      });
+      if (!res?.ok || !res.bundle) {
+        throw new Error(res?.error || 'Could not assemble debug bundle');
+      }
+      const blob = new Blob([JSON.stringify(res.bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chores-debug-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Downloaded full debug JSON (${res.bundle.runs.length} runs)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('mgr-btn-refresh-live-logs').addEventListener('click', () => {
+    void loadLiveLogs();
+  });
+  $('mgr-btn-clear-live-logs').addEventListener('click', async () => {
+    await sendBg({ type: 'clear-live-logs' });
+    showToast('Live execution stream cleared');
+    await loadLiveLogs();
+  });
+
+  $('btn-ed-reset-template').addEventListener('click', async () => {
+    if (!editingChoreId) return;
+    const btn = $('btn-ed-reset-template') as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      const res = await sendBg<{ ok: boolean; chore?: Chore; error?: string }>({
+        type: 'reset-chore-template',
+        choreId: editingChoreId,
+      });
+      if (!res?.ok || !res.chore) {
+        throw new Error(res?.error || 'Could not reset to template');
+      }
+      ($('ed-description') as HTMLInputElement).value = res.chore.description || '';
+      ($('ed-prompt') as HTMLTextAreaElement).value = res.chore.prompt || '';
+      ($('ed-routine-code') as HTMLTextAreaElement).value = res.chore.routine?.code || '';
+      ($('ed-routine-enabled') as HTMLInputElement).checked = Boolean(res.chore.routine?.enabled);
+      ($('ed-routine-fallback') as HTMLInputElement).checked =
+        res.chore.routine?.fallbackToAgent !== false;
+      ($('ed-routine-boot') as HTMLInputElement).checked = Boolean(res.chore.routine?.runOnBoot);
+      updateRollbackButtonVisibility(res.chore);
+      showToast('Synced to latest built-in gallery template.');
+      await loadChores();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // Editor modal events
@@ -1664,6 +1858,8 @@ async function init(): Promise<void> {
       if (activeTab === 'history') {
         void loadHistoryTab();
       }
+    } else if (msg?.type === 'agent-log' && activeTab === 'history') {
+      void loadLiveLogs();
     }
   });
   chrome.permissions?.onAdded?.addListener(() => void loadChores());

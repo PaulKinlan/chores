@@ -128,6 +128,7 @@ export function checkMessagePolicy(
 
     case 'get-audit-index':
     case 'get-audit-entry':
+    case 'get-debug-bundle':
       if (ui.showAuditLog === false) {
         return {
           allowed: false,

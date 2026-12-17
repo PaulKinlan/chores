@@ -320,7 +320,7 @@ const PAGE_ACTION_DOM_RE =
   /\b(?:click\s+(?:the|a|on)|fill\s+(?:in|out)|type\s+(?:text|into)|select\s+option|scroll\s+(?:the\s+)?page|css\s+selector|queryselector|dom\s+elements?|extract\s+tables?|web\s+form|submit\s+(?:the\s+)?form|page\s+elements?|interact\s+with\s+(?:the\s+)?page)\b|find_elements|click_element|type_text|select_option|scroll_page|wait_for|extract_tables/i;
 
 const WINDOW_TOOLS_RE =
-  /\b(?:browser\s+windows?|multi-window|new\s+window|resize\s+window|popup\s+window|windowid|all\s+windows|across\s+windows)\b|window_(?:list|create|close|focus|resize)/i;
+  /\b(?:new\s+window|close\s+window|resize\s+window|focus\s+window|popup\s+window|list\s+windows)\b|window_(?:list|create|close|focus|resize)/i;
 
 const BUCKET_SCOPE_PATTERNS: Record<string, RegExp> = {
   tabGroups:

@@ -229,7 +229,11 @@ export type UiIconId =
   | 'check'
   | 'mic'
   | 'mic-stop'
-  | 'image';
+  | 'image'
+  | 'copy'
+  | 'download'
+  | 'terminal'
+  | 'refresh';
 
 const UI_ICON_BODIES: Record<UiIconId, string> = {
   play: `<path d="M7.5 5.5 18 12 7.5 18.5V5.5Z" fill="currentColor" stroke="none" />`,
@@ -286,6 +290,24 @@ const UI_ICON_BODIES: Record<UiIconId, string> = {
     <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
     <circle cx="9" cy="9.5" r="1.5" />
     <path d="M20.5 15.5 15.8 11 7 19.5" />
+  `,
+  copy: `
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" />
+  `,
+  download: `
+    <path d="M12 4v11" />
+    <path d="M8 11l4 4 4-4" />
+    <path d="M4.5 16.5v2A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-2" />
+  `,
+  terminal: `
+    <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+    <path d="M7.5 10l3 2.5-3 2.5" />
+    <path d="M12.5 15h4" />
+  `,
+  refresh: `
+    <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+    <path d="M19.5 4.5v3.8h-3.8" />
   `,
 };
 

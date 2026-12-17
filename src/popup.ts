@@ -45,6 +45,7 @@ import {
 } from './chore-input';
 import type { ActionHistoryEntry } from './action-history';
 import type { AuditEntry, AuditIndexEntry } from './audit';
+import { formatDebugBundleMarkdown, type ChoresDebugBundle } from './debug-bundle';
 
 interface DryRunPreviewState {
   summary: string;
@@ -729,6 +730,26 @@ async function init(): Promise<void> {
   $('btn-open-panel').addEventListener('click', () => void openWorkspace());
   $('btn-browse-gallery').addEventListener('click', () => void openWorkspace('gallery'));
   $('btn-view-all-history').addEventListener('click', () => void openWorkspace('history'));
+  $('btn-copy-debug-logs').addEventListener('click', async () => {
+    const btn = $('btn-copy-debug-logs') as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      const res = await sendBg<{ ok: boolean; bundle?: ChoresDebugBundle; error?: string }>({
+        type: 'get-debug-bundle',
+        maxRuns: 10,
+      });
+      if (!res?.ok || !res.bundle) {
+        throw new Error(res?.error || 'Could not collect debug logs');
+      }
+      const md = formatDebugBundleMarkdown(res.bundle);
+      await navigator.clipboard.writeText(md);
+      showToast(`Copied debug report (${res.bundle.runs.length} runs, keys redacted)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('btn-options').addEventListener('click', () => chrome.runtime.openOptionsPage());
   $('btn-key-status').addEventListener('click', () => chrome.runtime.openOptionsPage());
   $('btn-open-artifacts').addEventListener('click', () => {

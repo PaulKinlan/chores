@@ -107,7 +107,10 @@
 
         <div class="toolbar-row" style="margin-top: 6px">
           <span class="section-heading" style="margin: 0">Recent Chore Runs</span>
-          <button id="btn-view-all-history" class="btn btn-xs">Full Log</button>
+          <div class="chore-actions-right">
+            <button id="btn-copy-debug-logs" class="btn btn-soft btn-xs" title="Copy redacted debug report (runs, tool calls, memory) to clipboard">Copy Logs</button>
+            <button id="btn-view-all-history" class="btn btn-xs">Full Log</button>
+          </div>
         </div>
         <div id="popup-runs-list" class="chore-list"></div>
       </section>

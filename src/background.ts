@@ -62,6 +62,7 @@ import {
   startServiceWorkerKeepalive,
 } from './lifecycle';
 import { sanitizeUntrustedText, wrapUntrustedBrowserData } from './security/untrusted';
+import { readStateValue } from './storage/state-keys';
 import {
   setCurrentRunId,
   setCurrentChoreContext,
@@ -140,6 +141,8 @@ import {
   evaluateConsecutiveFailure,
 } from './chore-guardrails';
 import { draftChoreFromDescription, compileChoreToRoutine } from './chore-ai';
+import { CHORE_GALLERY } from './chore-gallery';
+import { assembleDebugBundle } from './debug-bundle';
 
 interface QueuedChoreRun {
   choreId: string;
@@ -589,6 +592,91 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           chore: updated,
           ...(updated ? {} : { error: 'No previous routine available to roll back.' }),
         });
+      } else if (msgType === 'reset-chore-template') {
+        const choreId = String(msg.choreId || '');
+        const existing = await getChore(choreId);
+        const tpl = existing?.templateId
+          ? CHORE_GALLERY.find((t) => t.templateId === existing.templateId)
+          : undefined;
+        if (!existing || !tpl) {
+          sendResponse({ ok: false, error: 'Gallery template not found for this chore.' });
+          return;
+        }
+        const previousRoutine = existing.routine?.code?.trim()
+          ? { ...existing.routine }
+          : existing.previousRoutine;
+        const reset = await saveChore({
+          ...existing,
+          description: tpl.description,
+          prompt: tpl.prompt,
+          templateVersion: tpl.templateVersion ?? 1,
+          ...(previousRoutine ? { previousRoutine } : {}),
+          ...(tpl.routine ? { routine: { ...tpl.routine, updatedAt: Date.now() } } : {}),
+          ...(tpl.settings ? { settings: { ...tpl.settings } } : {}),
+        });
+        await syncChoreAlarm(reset, false);
+        chrome.runtime.sendMessage({ type: 'chores-updated', choreId: reset.id }).catch(() => {});
+        sendResponse({ ok: true, chore: reset });
+      } else if (msgType === 'get-debug-bundle') {
+        const maxRuns =
+          typeof msg.maxRuns === 'number' && Number.isFinite(msg.maxRuns)
+            ? Math.max(1, Math.min(50, Math.floor(msg.maxRuns)))
+            : 20;
+        const [
+          choresList,
+          auditIndex,
+          liveRes,
+          actionHist,
+          guardrailsCfg,
+          allPerms,
+          allAlarms,
+          allStorage,
+        ] = await Promise.all([
+          listChores(),
+          getAuditIndex(),
+          getLiveLogs(),
+          listActionHistory(50),
+          loadGuardrails(),
+          chrome.permissions?.getAll ? chrome.permissions.getAll().catch(() => ({})) : Promise.resolve({}),
+          chrome.alarms?.getAll ? chrome.alarms.getAll().catch(() => []) : Promise.resolve([]),
+          chrome.storage?.local?.get ? chrome.storage.local.get(null).catch(() => ({})) : Promise.resolve({}),
+        ]);
+
+        const runs = await Promise.all(
+          auditIndex.slice(0, maxRuns).map(async (idx) => {
+            const full = await getAuditEntry(idx.runId);
+            return full ?? idx;
+          }),
+        );
+
+        const choreMemory: Record<string, unknown> = {};
+        if (allStorage && typeof allStorage === 'object') {
+          for (const [k, v] of Object.entries(allStorage as Record<string, unknown>)) {
+            if (k.startsWith('state:chore_') || k.startsWith('chore_')) {
+              choreMemory[k.replace(/^state:/, '')] = v;
+            }
+          }
+        }
+
+        const bundle = assembleDebugBundle({
+          manifest: chrome.runtime?.getManifest ? chrome.runtime.getManifest() : null,
+          config: cfg,
+          guardrails: guardrailsCfg,
+          permissions: allPerms as { permissions?: string[]; origins?: string[] },
+          alarms: allAlarms.map((a) => ({
+            name: a.name,
+            choreId: parseChoreAlarmName(a.name),
+            scheduledTime: a.scheduledTime,
+            periodInMinutes: a.periodInMinutes,
+          })),
+          chores: choresList,
+          choreMemory,
+          runs,
+          liveStatus: liveRes.status,
+          liveLogs: liveRes.logs,
+          actionHistory: actionHist,
+        });
+        sendResponse({ ok: true, bundle });
       } else if (msgType === 'get-chore-alarms') {
         const alarmMap: Record<string, number> = {};
         if (chrome.alarms?.getAll) {
@@ -1178,9 +1266,16 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
         });
       }
 
+      const candidateIds = Array.isArray(resObj?.candidateTabIds)
+        ? (resObj.candidateTabIds as unknown[]).filter((n): n is number => typeof n === 'number')
+        : [];
+      const candidateNote =
+        candidateIds.length > 0
+          ? ` Focus on candidate ungrouped tab IDs: [${candidateIds.join(', ')}].`
+          : '';
       routineHandoffNote =
         typeof resObj?.reason === 'string' && resObj.reason.trim()
-          ? `Zero-token pre-pass completed initial checks and handed off remaining work: ${resObj.reason.trim()}`
+          ? `Zero-token pre-pass completed initial checks and handed off remaining work: ${resObj.reason.trim()}${candidateNote}`
           : routineOutcome.error
             ? `Zero-token pre-pass encountered an error (${routineOutcome.error}); execute the full chore now.`
             : undefined;
@@ -1265,13 +1360,23 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
       maxAutoCloseTabs,
     });
     const agentTools = toPiAgentTools(customTools);
-    const codeModePrompt = await buildRuntimeCodeModePrompt(scopedCodeModeTools);
+    const hasActiveRoutine = Boolean(chore.routine?.enabled && chore.routine.code?.trim());
+    // When a chore already has an active 0-token pre-pass routine, keep the runtime
+    // system prompt compact to avoid burning thousands of input tokens per step.
+    const codeModePrompt = hasActiveRoutine
+      ? ''
+      : await buildRuntimeCodeModePrompt(scopedCodeModeTools);
     setActiveChoreIdForRoutineTool(chore.id);
+    const memoryKeyName = `chore_${chore.id.replace(/[^a-zA-Z0-9_]/g, '_')}_memory`;
     const systemPromptParts = [
       chore.prompt,
-      `## Chore Runtime Context & Fast Execution
+      hasActiveRoutine
+        ? `## Chore Runtime Context
+- Chore: ${chore.name} (id: \`${chore.id}\`), memory key: \`${memoryKeyName}\`.
+- Prefer completing all mutations in ONE tool turn (or a single \`code_mode\` call) using the context already provided below.`
+        : `## Chore Runtime Context & Fast Execution
 - Chore Name: ${chore.name} (id: \`${chore.id}\`)
-- Dedicated storage memory key prefix: \`chore_${chore.id.replace(/[^a-zA-Z0-9_]/g, '_')}_memory\` (use this key when persisting state with \`storage_get\`/\`storage_set\` so chores never overwrite each other).
+- Dedicated storage memory key prefix: \`${memoryKeyName}\` (use this key when persisting state with \`storage_get\`/\`storage_set\` so chores never overwrite each other).
 - **Speed & Token Efficiency**: Prefer batching multi-item browser reads/mutations inside a single \`code_mode\` call instead of serial tool turns.
 - **Repeatable Local Scripts**: Whenever this chore's rules can be executed deterministically (or its common case can run locally with \`{ handled: false }\` fallback for edge cases), call \`chore_save_routine\` with a clean async JS script so all future runs execute locally in ~30ms with 0 LLM tokens (set \`runOnBoot: true\` if the script should also re-run/re-register when Chrome starts).`,
     ];
@@ -1570,6 +1675,26 @@ async function composeChoreUserMessage(opts: {
     );
   }
 
+  // Pre-inject this chore's persisted memory so the LLM doesn't spend an extra round-trip calling storage_get
+  try {
+    const memoryKey = `chore_${chore.id.replace(/[^a-zA-Z0-9_]/g, '_')}_memory`;
+    const storedMemory = await readStateValue(memoryKey);
+    if (storedMemory !== null && storedMemory !== undefined) {
+      const serialized = JSON.stringify(storedMemory);
+      if (serialized && serialized.length <= 4500) {
+        parts.push(
+          `Current chore memory (\`${memoryKey}\`):\n\`\`\`json\n${serialized}\n\`\`\``,
+        );
+      } else if (serialized) {
+        parts.push(
+          `Current chore memory (\`${memoryKey}\`, truncated to 4500 chars):\n\`\`\`json\n${serialized.slice(0, 4500)}\n\`\`\``,
+        );
+      }
+    }
+  } catch {
+    // ignore memory pre-read failures
+  }
+
   // Strictly scope pre-injected browser context to permissions THIS chore declared AND Chrome granted
   const chorePermSet = new Set(chore.permissions);
   const permStatus = await getChorePermissionStatus(chore);
@@ -1602,16 +1727,15 @@ async function composeChoreUserMessage(opts: {
           windowId: t.windowId,
           index: t.index,
           groupId: t.groupId ?? -1,
-          pinned: t.pinned ?? false,
-          active: t.active ?? false,
-          audible: t.audible ?? false,
+          ...(t.pinned ? { pinned: true } : {}),
+          ...(t.active ? { active: true } : {}),
+          ...(t.audible ? { audible: true } : {}),
           ...(t.incognito ? { incognito: true } : {}),
           ...(t.openerTabId !== undefined ? { openerTabId: t.openerTabId } : {}),
-          ...(typeof t.lastAccessed === 'number' ? { lastAccessed: Math.round(t.lastAccessed) } : {}),
           domain,
           title: sanitizeUntrustedText(t.title ?? '', 120),
           url: sanitizeUntrustedText(compactUrl, trimQueryStrings ? 140 : 200),
-          canScript,
+          ...(canScript ? { canScript: true } : {}),
         };
       });
 
