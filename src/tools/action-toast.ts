@@ -1,6 +1,14 @@
 import { bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineTool } from './define';
-import { listActionHistory, undoActionById, undoLastRun } from '../action-history';
+import {
+  getCurrentRunId,
+  listActionHistory,
+  undoActionById,
+  undoLastRun,
+} from '../action-history';
+
+export const ACTIVE_UNDO_TOASTS_KEY = 'activeUndoToasts';
+export const MAX_UNDO_TOASTS = 5;
 
 export interface TabSnapshotItem {
   id: number;
@@ -22,6 +30,7 @@ export interface GroupSnapshotItem {
 
 export interface SortSnapshot {
   timestamp: number;
+  runId?: string;
   tabs: TabSnapshotItem[];
   groups: GroupSnapshotItem[];
 }
@@ -32,17 +41,55 @@ export interface ActiveUndoToast {
   expiresAt: number;
   message: string;
   undoLabel: string;
+  choreId?: string;
+  choreName?: string;
+  runId?: string;
   snapshot?: SortSnapshot;
 }
 
 /**
- * Automatically take a snapshot of tabs and groups before mutating them if not recently taken.
+ * Pure helper: prepends a new undo toast to an existing stack, deduplicating
+ * by `id` and capping total entries to `maxItems` (default 5) without mutating
+ * the input array.
+ */
+export function pushUndoToast(
+  existingList: ActiveUndoToast[] | null | undefined,
+  nextToast: ActiveUndoToast,
+  maxItems = MAX_UNDO_TOASTS,
+): ActiveUndoToast[] {
+  const cap = Number.isFinite(maxItems) ? Math.max(0, Math.floor(maxItems)) : MAX_UNDO_TOASTS;
+  if (cap === 0) return [];
+  const current = Array.isArray(existingList) ? existingList : [];
+  const deduped = current.filter((item) => item && item.id !== nextToast.id);
+  return [nextToast, ...deduped].slice(0, cap);
+}
+
+/**
+ * Pure helper: removes a toast matching `toastId` from the stack without
+ * mutating the input array.
+ */
+export function dismissUndoToastById(
+  list: ActiveUndoToast[] | null | undefined,
+  toastId: string,
+): ActiveUndoToast[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter((item) => item && item.id !== toastId);
+}
+
+/**
+ * Automatically take a snapshot of tabs and groups before mutating them if not recently taken
+ * for the current run.
  */
 export async function recordSortSnapshotIfNeeded(): Promise<SortSnapshot | null> {
   try {
+    const runId = getCurrentRunId();
     const existing = await chrome.storage.local.get('lastSortSnapshot');
     const prev = existing.lastSortSnapshot as SortSnapshot | undefined;
-    if (prev && Date.now() - prev.timestamp < 45_000) {
+    if (
+      prev &&
+      Date.now() - prev.timestamp < 45_000 &&
+      (!prev.runId || prev.runId === runId)
+    ) {
       return prev;
     }
 
@@ -71,6 +118,7 @@ export async function recordSortSnapshotIfNeeded(): Promise<SortSnapshot | null>
 
     const snapshot: SortSnapshot = {
       timestamp: Date.now(),
+      runId,
       tabs,
       groups,
     };
@@ -97,27 +145,61 @@ export const actionToast = defineTool({
   }),
   execute: async ({ message, undoLabel, badgeText, openPopup: _openPopup }) => {
     const label = undoLabel || 'Undo';
+    const now = Date.now();
+    const runId = getCurrentRunId();
 
-    // Retrieve the most recent sort snapshot if recorded
+    // Retrieve the most recent sort snapshot and existing toast stack
     let snapshot: SortSnapshot | undefined;
+    let existingList: ActiveUndoToast[] = [];
     try {
-      const stored = await chrome.storage.local.get('lastSortSnapshot');
+      const stored = await chrome.storage.local.get([
+        'lastSortSnapshot',
+        ACTIVE_UNDO_TOASTS_KEY,
+        'activeUndoToast',
+      ]);
       snapshot = stored.lastSortSnapshot as SortSnapshot | undefined;
+      if (Array.isArray(stored[ACTIVE_UNDO_TOASTS_KEY])) {
+        existingList = stored[ACTIVE_UNDO_TOASTS_KEY] as ActiveUndoToast[];
+      } else if (stored.activeUndoToast) {
+        existingList = [stored.activeUndoToast as ActiveUndoToast];
+      }
+    } catch {
+      // ignore
+    }
+
+    // Attempt to tag with the latest chore metadata from action history for this run
+    let choreId: string | undefined;
+    let choreName: string | undefined;
+    try {
+      const recent = await listActionHistory(5);
+      const match = recent.find((h) => h.runId === runId && (h.choreId || h.choreName));
+      if (match) {
+        choreId = match.choreId;
+        choreName = match.choreName;
+      }
     } catch {
       // ignore
     }
 
     const toastData: ActiveUndoToast = {
-      id: `toast-${Date.now()}`,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 10 * 60_000, // 10 minutes
+      id: `toast-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: now,
+      expiresAt: now + 10 * 60_000, // 10 minutes
       message,
       undoLabel: label,
+      ...(choreId ? { choreId } : {}),
+      ...(choreName ? { choreName } : {}),
+      ...(runId ? { runId } : {}),
       snapshot,
     };
 
-    // Save active undo toast in storage so the popup displays the Undo banner when opened by the user
-    await chrome.storage.local.set({ activeUndoToast: toastData });
+    const nextList = pushUndoToast(existingList, toastData, MAX_UNDO_TOASTS);
+
+    // Save both the stacked undo list and the mirrored latest activeUndoToast for backwards compatibility
+    await chrome.storage.local.set({
+      activeUndoToast: toastData,
+      [ACTIVE_UNDO_TOASTS_KEY]: nextList,
+    });
 
     // Update extension action title (tooltip) without stealing focus or popping up windows
     try {
@@ -138,6 +220,7 @@ export const actionToast = defineTool({
       undoLabel: label,
       popupOpened: false,
       hasSnapshot: !!snapshot,
+      stackedCount: nextList.length,
     };
   },
 });

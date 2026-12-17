@@ -37,7 +37,10 @@
     <main class="main-content">
       <!-- Active Undo Toast -->
       <div id="undo-banner" class="banner banner-undo hidden">
-        <span id="undo-banner-text">Recent changes applied</span>
+        <div class="undo-banner-info">
+          <span id="undo-banner-text">Recent changes applied</span>
+          <span id="undo-banner-count" class="pill pill-accent hidden"></span>
+        </div>
         <div class="chore-actions-right">
           <button id="btn-undo-banner" class="btn btn-primary btn-xs">Undo</button>
           <button id="btn-dismiss-banner" class="btn btn-xs btn-icon" aria-label="Dismiss">

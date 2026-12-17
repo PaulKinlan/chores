@@ -1,6 +1,6 @@
 /**
- * Options page: provider selection, API keys per provider, schedule,
- * optional permissions manager, and a full audit log of every action the agent has taken.
+ * Chores Options page: provider selection, API keys per provider, safety guardrails,
+ * optional permissions manager, and a full audit log of every action Chores has taken.
  *
  * Supports runtime policy locking via static config.json and granular UI flags.
  */
@@ -38,22 +38,66 @@ import {
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
 
+const GUARDRAILS_STORAGE_KEY = '__chores_guardrails';
+
+interface GuardrailSettings {
+  dailyBudgetUsd: number;
+  maxAutoCloseTabs: number;
+  maxConsecutiveErrors: number;
+}
+
+const DEFAULT_GUARDRAILS: GuardrailSettings = {
+  dailyBudgetUsd: 1.0,
+  maxAutoCloseTabs: 15,
+  maxConsecutiveErrors: 4,
+};
+
+function normalizeGuardrailSettings(raw: unknown): GuardrailSettings {
+  const src = raw && typeof raw === 'object' ? (raw as Partial<GuardrailSettings>) : {};
+  const rawBudget = Number(src.dailyBudgetUsd);
+  const rawMaxTabs = Number(src.maxAutoCloseTabs);
+  const rawMaxErrors = Number(src.maxConsecutiveErrors);
+  return {
+    dailyBudgetUsd:
+      Number.isFinite(rawBudget) && rawBudget >= 0
+        ? Math.round(rawBudget * 100) / 100
+        : DEFAULT_GUARDRAILS.dailyBudgetUsd,
+    maxAutoCloseTabs:
+      Number.isFinite(rawMaxTabs) && rawMaxTabs >= 1
+        ? Math.floor(rawMaxTabs)
+        : DEFAULT_GUARDRAILS.maxAutoCloseTabs,
+    maxConsecutiveErrors:
+      Number.isFinite(rawMaxErrors) && rawMaxErrors >= 1
+        ? Math.floor(rawMaxErrors)
+        : DEFAULT_GUARDRAILS.maxConsecutiveErrors,
+  };
+}
+
 let currentConfig: Config;
 let staticCfg: StaticConfig;
 let currentProvider: Provider = 'google';
 let draftKeys: Record<Provider, string> = { anthropic: '', google: '', openai: '' };
+let currentGuardrails: GuardrailSettings = { ...DEFAULT_GUARDRAILS };
 let allAuditIndex: AuditIndexEntry[] = [];
 
 async function loadUI(): Promise<void> {
   const manifest = chrome.runtime.getManifest();
-  document.title = `${manifest.name} — Settings & Audit`;
-  if ($('extName')) $('extName').textContent = manifest.name;
+  const displayName = manifest.name || 'Chores';
+  document.title = `${displayName} — Settings & Audit`;
+  if ($('extName')) $('extName').textContent = displayName;
   if ($('versionBadge')) $('versionBadge').textContent = `v${manifest.version}`;
 
   staticCfg = await getStaticConfig();
   currentConfig = await getConfig();
   currentProvider = currentConfig.provider;
   draftKeys = { ...currentConfig.keys };
+
+  try {
+    const storedGuardrails = await chrome.storage.local.get(GUARDRAILS_STORAGE_KEY);
+    currentGuardrails = normalizeGuardrailSettings(storedGuardrails[GUARDRAILS_STORAGE_KEY]);
+  } catch {
+    currentGuardrails = { ...DEFAULT_GUARDRAILS };
+  }
 
   // Policy indicator badge
   if (isPolicyLocked(staticCfg) && currentConfig.ui?.showPolicyBadge !== false) {
@@ -72,7 +116,7 @@ async function loadUI(): Promise<void> {
   renderProviderGrid();
   renderActiveProvider();
   renderProviderTools();
-  renderSchedule();
+  renderGuardrails();
 
   if (currentConfig.ui?.showAuditLog !== false && staticCfg.features?.showAuditLog !== false) {
     await refreshAudit();
@@ -92,11 +136,9 @@ function applyFeatureGating(): void {
     if (f.showProviderSelector === false) setDisplay('providerFieldset', 'none');
     if (f.showProviderTools === false) setDisplay('providerToolsFieldset', 'none');
     if (f.showPermissionsManager === false) setDisplay('permissionsFieldset', 'none');
-    if (f.showSchedule === false) setDisplay('scheduleFieldset', 'none');
     if (f.showAuditLog === false) setDisplay('auditSection', 'none');
     if (f.allowExportAudit === false) setDisplay('exportAudit', 'none');
     if (f.allowClearAudit === false) setDisplay('clearAudit', 'none');
-    if (f.allowManualRun === false) setDisplay('runNow', 'none');
     if (f.allowSidePanel === false) setDisplay('navSidePanel', 'none');
     if (f.allowArtifacts === false) setDisplay('navArtifacts', 'none');
   }
@@ -104,14 +146,11 @@ function applyFeatureGating(): void {
   // Granular UI config flags
   const ui = currentConfig.ui;
   if (ui) {
-    if (ui.showStudio === true) setDisplay('navStudio', '');
-    else setDisplay('navStudio', 'none');
     if (ui.showProviderSelector === false) setDisplay('providerFieldset', 'none');
     if (ui.showApiKeyInput === false) setDisplay('apiKeyFieldGroup', 'none');
     if (ui.showModelSelector === false) setDisplay('modelFieldGroup', 'none');
     if (ui.showProviderTools === false) setDisplay('providerToolsFieldset', 'none');
     if (ui.showPermissionsManager === false) setDisplay('permissionsFieldset', 'none');
-    if (ui.showSchedule === false) setDisplay('scheduleFieldset', 'none');
     if (ui.showAuditLog === false) setDisplay('auditSection', 'none');
     if (ui.showAuditStats === false) setDisplay('stats', 'none');
     if (ui.showAuditFilters === false) {
@@ -124,7 +163,6 @@ function applyFeatureGating(): void {
     if (ui.showVersionBadge === false) setDisplay('versionBadge', 'none');
     if (ui.showPolicyBadge === false) setDisplay('policyBadge', 'none');
     if (ui.allowTestConnection === false) setDisplay('test', 'none');
-    if (ui.allowManualRun === false) setDisplay('runNow', 'none');
     if (ui.allowSidePanel === false) setDisplay('navSidePanel', 'none');
     if (ui.allowArtifacts === false) setDisplay('navArtifacts', 'none');
     const auditSection = $('auditSection');
@@ -452,27 +490,27 @@ function renderActiveProvider(): void {
   if (apiKeyHint) apiKeyHint.textContent = hint;
 }
 
-function renderSchedule(): void {
-  const alarmInput = $('alarmMinutes') as HTMLInputElement | null;
-  if (alarmInput) {
-    alarmInput.value = String(currentConfig.alarmMinutes);
-    if (staticCfg.schedule?.lockSchedule) {
-      alarmInput.disabled = true;
-    }
-  }
+function renderGuardrails(): void {
+  const budgetInput = $('dailyBudgetUsd') as HTMLInputElement | null;
+  const maxTabsInput = $('maxAutoCloseTabs') as HTMLInputElement | null;
+  const maxErrorsInput = $('maxConsecutiveErrors') as HTMLInputElement | null;
 
-  const presets = document.querySelectorAll('.preset-chip');
-  presets.forEach((btn) => {
-    const mins = Number((btn as HTMLElement).dataset.min);
-    if (mins === currentConfig.alarmMinutes) {
-      btn.classList.add('active');
-    } else {
-      btn.classList.remove('active');
-    }
+  if (budgetInput) budgetInput.value = String(currentGuardrails.dailyBudgetUsd);
+  if (maxTabsInput) maxTabsInput.value = String(currentGuardrails.maxAutoCloseTabs);
+  if (maxErrorsInput) maxErrorsInput.value = String(currentGuardrails.maxConsecutiveErrors);
+}
 
-    if (staticCfg.schedule?.lockSchedule) {
-      (btn as HTMLButtonElement).disabled = true;
-    }
+function collectGuardrails(): GuardrailSettings {
+  const budgetInput = $('dailyBudgetUsd') as HTMLInputElement | null;
+  const maxTabsInput = $('maxAutoCloseTabs') as HTMLInputElement | null;
+  const maxErrorsInput = $('maxConsecutiveErrors') as HTMLInputElement | null;
+
+  return normalizeGuardrailSettings({
+    dailyBudgetUsd: budgetInput ? Number(budgetInput.value) : currentGuardrails.dailyBudgetUsd,
+    maxAutoCloseTabs: maxTabsInput ? Number(maxTabsInput.value) : currentGuardrails.maxAutoCloseTabs,
+    maxConsecutiveErrors: maxErrorsInput
+      ? Number(maxErrorsInput.value)
+      : currentGuardrails.maxConsecutiveErrors,
   });
 }
 
@@ -509,42 +547,6 @@ function wireEventHandlers(): void {
   }
 
   // Save Settings
-  const alarmInput = $('alarmMinutes') as HTMLInputElement | null;
-  const presets = document.querySelectorAll('.preset-chip');
-
-  const updateAndSaveSchedule = async (minutes: number) => {
-    const safeMinutes = Number.isNaN(minutes) ? 30 : Math.max(0, minutes);
-    currentConfig.alarmMinutes = safeMinutes;
-    if (alarmInput) alarmInput.value = String(safeMinutes);
-    presets.forEach((b) => {
-      const m = Number((b as HTMLElement).dataset.min);
-      b.classList.toggle('active', m === safeMinutes);
-    });
-    try {
-      await setConfig({ alarmMinutes: safeMinutes });
-      await chrome.runtime.sendMessage({ type: 'reschedule-alarm' }).catch(() => {});
-      toast(safeMinutes > 0 ? `Schedule updated: Every ${safeMinutes} min` : 'Schedule disabled (Never)');
-    } catch (err) {
-      toast(`Failed to update schedule: ${err instanceof Error ? err.message : String(err)}`, 'error');
-    }
-  };
-
-  if (alarmInput && !staticCfg.schedule?.lockSchedule) {
-    alarmInput.addEventListener('change', () => {
-      const val = parseInt(alarmInput.value, 10);
-      void updateAndSaveSchedule(val);
-    });
-  }
-
-  presets.forEach((btn) => {
-    if (!staticCfg.schedule?.lockSchedule) {
-      btn.addEventListener('click', () => {
-        const mins = Number((btn as HTMLElement).dataset.min);
-        void updateAndSaveSchedule(mins);
-      });
-    }
-  });
-
   const saveBtn = $('save') as HTMLButtonElement | null;
   if (saveBtn) {
     saveBtn.addEventListener('click', async () => {
@@ -552,15 +554,18 @@ function wireEventHandlers(): void {
       saveBtn.textContent = 'Saving…';
       try {
         const patch = collectConfig();
+        const guardrails = collectGuardrails();
         const hasActiveKey = Boolean(patch.provider && patch.keys?.[patch.provider]?.trim());
         await setConfig(hasActiveKey ? { ...patch, onboarded: true } : patch);
+        await chrome.storage.local.set({ [GUARDRAILS_STORAGE_KEY]: guardrails });
         currentConfig = await getConfig();
+        currentGuardrails = guardrails;
         draftKeys = { ...currentConfig.keys };
         renderProviderGrid();
         renderActiveProvider();
-        renderSchedule();
+        renderGuardrails();
 
-        await chrome.runtime.sendMessage({ type: 'reschedule-alarm' });
+        await chrome.runtime.sendMessage({ type: 'reschedule-alarm' }).catch(() => {});
         if (hasActiveKey) {
           void chrome.runtime
             .sendMessage({ type: 'complete-onboarding' })
@@ -617,45 +622,6 @@ function wireEventHandlers(): void {
     });
   }
 
-  // Run Now
-  const runBtn = $('runNow') as HTMLButtonElement | null;
-  if (runBtn) {
-    runBtn.addEventListener('click', async () => {
-      runBtn.disabled = true;
-      runBtn.textContent = 'Running…';
-      try {
-        const result = (await chrome.runtime.sendMessage({
-          type: 'run-now',
-        })) as (AuditEntry & { error?: string }) | { error?: string } | undefined;
-
-        if (!result) {
-          toast('Run error: no response from background service worker', 'error');
-        } else if (!('status' in result && result.status) && result.error) {
-          toast(`Run error: ${result.error}`, 'error');
-        } else if ('status' in result && result.status === 'ok') {
-          const toolCount = result.toolCalls?.length ?? 0;
-          toast(`Run complete · ${toolCount} tool call${toolCount === 1 ? '' : 's'}`, 'ok');
-        } else if ('status' in result && result.status === 'stopped') {
-          toast('Run stopped by user', 'ok');
-        } else if ('status' in result && result.status === 'skipped') {
-          toast(result.summary || 'Run skipped', 'error');
-        } else {
-          const summary =
-            ('summary' in result && result.summary) ||
-            ('error' in result && result.error) ||
-            'Run failed';
-          toast(`Run failed: ${summary}`, 'error');
-        }
-        await refreshAudit();
-      } catch (err) {
-        toast(`Run error: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      } finally {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Run Agent Now';
-      }
-    });
-  }
-
   // Audit Actions & Filters
   const refreshBtn = $('refreshAudit');
   if (refreshBtn) refreshBtn.addEventListener('click', () => refreshAudit());
@@ -703,7 +669,7 @@ function wireEventHandlers(): void {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `prompt-in-a-box-audit-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `chores-audit-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
     });
@@ -717,8 +683,6 @@ function wireEventHandlers(): void {
 }
 
 function collectConfig(): Partial<Config> {
-  const rawMins = Number(($('alarmMinutes') as HTMLInputElement).value);
-  const alarmMinutes = Number.isNaN(rawMins) ? 30 : Math.max(0, rawMins);
   const apiKeyValue = ($('apiKey') as HTMLInputElement).value.trim();
 
   const strictSelect = staticCfg.models?.allowCustomModelInput === false || staticCfg.models?.lockModel;
@@ -735,7 +699,6 @@ function collectConfig(): Partial<Config> {
   return {
     provider: currentProvider,
     model,
-    alarmMinutes,
     keys,
     disabledProviderTools: currentConfig.disabledProviderTools,
   };
@@ -796,7 +759,7 @@ function applyAuditFilters(): void {
     empty.style.padding = '16px 0';
     empty.style.textAlign = 'center';
     empty.textContent = allAuditIndex.length === 0
-      ? 'No runs recorded yet. Hit “Run Agent Now” or wait for the scheduled alarm.'
+      ? 'No runs recorded yet. Run a chore from the Chores popup or Side Panel workspace, or wait for a scheduled alarm.'
       : 'No audit records match the current filter criteria.';
     list.appendChild(empty);
     return;

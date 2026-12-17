@@ -73,6 +73,8 @@ export interface Chore {
   shortcutSlot?: ChoreShortcutSlot | null;
   /** Optional zero-token local sandboxed code_mode routine. */
   routine?: ChoreRoutine;
+  /** Prior routine snapshot kept for one-click rollback after agent/user updates. */
+  previousRoutine?: ChoreRoutine;
   /** Per-chore key-value preferences injected into the prompt context. */
   settings?: Record<string, unknown>;
   /** Gallery template ID if installed from the curated gallery. */
@@ -84,6 +86,10 @@ export interface Chore {
   lastStatus?: 'ok' | 'error' | 'skipped' | 'stopped';
   lastSummary?: string;
   runCount: number;
+  /** Count of consecutive automatic run errors (reset on success or re-enable). */
+  consecutiveErrors?: number;
+  /** Human-readable reason set when guardrails auto-pause a failing chore. */
+  autoPausedReason?: string;
 }
 
 export interface ChoreDraft {
@@ -337,20 +343,31 @@ export function normalizeChore(
       ? input.shortcutSlot
       : null;
 
-  const routine: ChoreRoutine | undefined =
-    input.routine && typeof input.routine.code === 'string'
+  const normalizeRoutineValue = (raw?: ChoreRoutine): ChoreRoutine | undefined =>
+    raw && typeof raw.code === 'string'
       ? {
-          enabled: Boolean(input.routine.enabled && input.routine.code.trim().length > 0),
-          code: input.routine.code,
+          enabled: Boolean(raw.enabled && raw.code.trim().length > 0),
+          code: raw.code,
           description:
-            typeof input.routine.description === 'string'
-              ? input.routine.description.trim()
-              : undefined,
-          fallbackToAgent: input.routine.fallbackToAgent !== false,
-          runOnBoot: Boolean(input.routine.runOnBoot),
-          ...(input.routine.source ? { source: input.routine.source } : {}),
-          updatedAt: input.routine.updatedAt || now,
+            typeof raw.description === 'string' ? raw.description.trim() : undefined,
+          fallbackToAgent: raw.fallbackToAgent !== false,
+          runOnBoot: Boolean(raw.runOnBoot),
+          ...(raw.source ? { source: raw.source } : {}),
+          updatedAt: raw.updatedAt || now,
         }
+      : undefined;
+
+  const routine = normalizeRoutineValue(input.routine);
+  const previousRoutine = normalizeRoutineValue(input.previousRoutine);
+  const consecutiveErrors =
+    typeof input.consecutiveErrors === 'number' &&
+    Number.isFinite(input.consecutiveErrors) &&
+    input.consecutiveErrors >= 0
+      ? Math.floor(input.consecutiveErrors)
+      : undefined;
+  const autoPausedReason =
+    typeof input.autoPausedReason === 'string' && input.autoPausedReason.trim().length > 0
+      ? input.autoPausedReason.trim().slice(0, 280)
       : undefined;
 
   return {
@@ -367,6 +384,7 @@ export function normalizeChore(
     eventTriggers,
     shortcutSlot,
     ...(routine ? { routine } : {}),
+    ...(previousRoutine ? { previousRoutine } : {}),
     ...(input.settings && typeof input.settings === 'object' ? { settings: input.settings } : {}),
     ...(input.templateId ? { templateId: input.templateId } : {}),
     createdAt: typeof input.createdAt === 'number' ? input.createdAt : now,
@@ -376,6 +394,8 @@ export function normalizeChore(
     ...(input.lastStatus ? { lastStatus: input.lastStatus } : {}),
     ...(input.lastSummary ? { lastSummary: input.lastSummary } : {}),
     runCount: typeof input.runCount === 'number' && input.runCount >= 0 ? input.runCount : 0,
+    ...(consecutiveErrors !== undefined ? { consecutiveErrors } : {}),
+    ...(autoPausedReason ? { autoPausedReason } : {}),
   };
 }
 
@@ -590,12 +610,19 @@ export async function saveChore(choreInput: Partial<Chore> & { name: string }): 
 
     const idx = updatedList.findIndex((c) => c.id === normalized.id);
     if (idx >= 0) {
-      updatedList[idx] = {
-        ...updatedList[idx],
+      const prev = updatedList[idx];
+      const reEnabled = !prev.enabled && normalized.enabled;
+      const merged: Chore = {
+        ...prev,
         ...normalized,
-        createdAt: updatedList[idx].createdAt,
-        runCount: updatedList[idx].runCount,
+        createdAt: prev.createdAt,
+        runCount: prev.runCount,
       };
+      if (reEnabled) {
+        merged.consecutiveErrors = 0;
+        delete merged.autoPausedReason;
+      }
+      updatedList[idx] = merged;
     } else {
       updatedList.unshift(normalized);
     }
@@ -620,11 +647,16 @@ export async function setChoreEnabled(choreId: string, enabled: boolean): Promis
     const existing = await listChores();
     const idx = existing.findIndex((c) => c.id === choreId);
     if (idx < 0) return null;
-    existing[idx] = {
+    const next: Chore = {
       ...existing[idx],
       enabled,
       updatedAt: Date.now(),
     };
+    if (enabled) {
+      next.consecutiveErrors = 0;
+      delete next.autoPausedReason;
+    }
+    existing[idx] = next;
     await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
     return existing[idx];
   });
@@ -638,6 +670,8 @@ export async function recordChoreRunResult(
     status: 'ok' | 'error' | 'skipped' | 'stopped';
     summary: string;
     incrementCount?: boolean;
+    consecutiveErrors?: number;
+    autoPausedReason?: string;
   },
 ): Promise<void> {
   await withKeyLock(CHORES_LOCK, async () => {
@@ -645,7 +679,7 @@ export async function recordChoreRunResult(
     const idx = existing.findIndex((c) => c.id === choreId);
     if (idx < 0) return;
     const prev = existing[idx];
-    existing[idx] = {
+    const next: Chore = {
       ...prev,
       lastRunAt: result.at,
       lastRunId: result.runId,
@@ -656,6 +690,24 @@ export async function recordChoreRunResult(
           ? (prev.runCount || 0) + 1
           : prev.runCount || 0,
     };
+    if (result.status === 'ok') {
+      next.consecutiveErrors = 0;
+      delete next.autoPausedReason;
+    }
+    if (
+      typeof result.consecutiveErrors === 'number' &&
+      Number.isFinite(result.consecutiveErrors)
+    ) {
+      next.consecutiveErrors = Math.max(0, Math.floor(result.consecutiveErrors));
+    }
+    if (result.autoPausedReason !== undefined) {
+      if (result.autoPausedReason.trim()) {
+        next.autoPausedReason = result.autoPausedReason.trim().slice(0, 280);
+      } else {
+        delete next.autoPausedReason;
+      }
+    }
+    existing[idx] = next;
     await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
   });
 }
@@ -668,12 +720,41 @@ export async function updateChoreRoutine(
     const existing = await listChores();
     const idx = existing.findIndex((c) => c.id === choreId);
     if (idx < 0) return null;
+    const prev = existing[idx];
+    const previousRoutine = prev.routine?.code?.trim()
+      ? { ...prev.routine }
+      : prev.previousRoutine;
     existing[idx] = normalizeChore({
-      ...existing[idx],
+      ...prev,
+      ...(previousRoutine ? { previousRoutine } : {}),
       routine: {
         ...routine,
         updatedAt: Date.now(),
       },
+      updatedAt: Date.now(),
+    });
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return existing[idx];
+  });
+}
+
+export async function rollbackChoreRoutine(choreId: string): Promise<Chore | null> {
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    if (!prev.previousRoutine || !prev.previousRoutine.code.trim()) {
+      return null;
+    }
+    const restored: ChoreRoutine = {
+      ...prev.previousRoutine,
+      updatedAt: Date.now(),
+    };
+    const { previousRoutine: _removed, ...rest } = prev;
+    existing[idx] = normalizeChore({
+      ...rest,
+      routine: restored,
       updatedAt: Date.now(),
     });
     await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });

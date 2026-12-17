@@ -46,7 +46,10 @@
     <main class="manager-container">
       <!-- Active Undo Banner -->
       <div id="mgr-undo-banner" class="banner banner-undo hidden">
-        <span id="mgr-undo-text">Recent changes applied</span>
+        <div class="undo-banner-info">
+          <span id="mgr-undo-text">Recent changes applied</span>
+          <span id="mgr-undo-count" class="pill pill-accent hidden"></span>
+        </div>
         <div class="chore-actions-right">
           <button id="mgr-btn-undo-toast" class="btn btn-primary btn-xs">Undo</button>
           <button id="mgr-btn-dismiss-toast" class="btn btn-xs btn-icon" aria-label="Dismiss">
@@ -343,10 +346,16 @@
                 </div>
                 <div class="field-hint">Runs deterministically inside Chrome's sandbox with 0 LLM tokens &amp; no API key required.</div>
               </div>
-              <button type="button" id="btn-ed-compile-routine" class="btn btn-soft btn-xs">
-                <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
-                Generate Script with AI
-              </button>
+              <div class="chore-actions-right">
+                <button type="button" id="btn-ed-rollback-routine" class="btn btn-warn btn-xs hidden" title="Restore the previous saved version of this chore's local script">
+                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16"/><path d="M5 11.5h9.5a4.5 4.5 0 1 1 0 9H12"/></svg>
+                  Rollback Previous Script
+                </button>
+                <button type="button" id="btn-ed-compile-routine" class="btn btn-soft btn-xs">
+                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+                  Generate Script with AI
+                </button>
+              </div>
             </div>
             <div class="row-2">
               <label class="check-item">

@@ -439,12 +439,19 @@ export const MUTATING_TOOL_NAMES = new Set([
   'scroll_page',
   'storage_set',
   'opfs_write',
+  'artifact_create',
   'alarm_set',
   'alarm_clear',
   'action_toast',
   'notification_show',
   'chore_save_routine',
 ]);
+
+export interface DryRunActionEvent {
+  tool: string;
+  summary: string;
+  args?: unknown;
+}
 
 export interface BuildToolSetOptions {
   scope?: 'auto' | 'full';
@@ -456,6 +463,85 @@ export interface BuildToolSetOptions {
   allowedPermissions?: string[];
   /** When true, mutating tools return simulated dry-run responses without changing browser state. */
   dryRun?: boolean;
+  /** Callback notified for every simulated mutating tool call during a dry run. */
+  onDryRunAction?: (action: DryRunActionEvent) => void;
+  /** Optional safety cap on total tabs closed via `tab_close` in this toolset invocation. */
+  maxAutoCloseTabs?: number;
+}
+
+export function formatDryRunActionSummary(toolName: string, args: unknown): string {
+  const rec =
+    args && typeof args === 'object' && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : {};
+
+  switch (toolName) {
+    case 'tab_close': {
+      if (Array.isArray(rec.tabIds)) {
+        const count = rec.tabIds.length;
+        const preview = rec.tabIds.slice(0, 4).join(', ');
+        const suffix = count > 4 ? ', ...' : '';
+        return `Close ${count} tab${count === 1 ? '' : 's'} (ids: ${preview}${suffix})`;
+      }
+      if (rec.tabId !== undefined) {
+        return `Close 1 tab (id: ${String(rec.tabId)})`;
+      }
+      return 'Close tabs';
+    }
+    case 'tab_group': {
+      if (Array.isArray(rec.groups)) {
+        const names = rec.groups
+          .map((g) => (g && typeof g === 'object' ? String((g as Record<string, unknown>).title || '') : ''))
+          .filter(Boolean)
+          .slice(0, 3);
+        const detail = names.length > 0 ? `: ${names.join(', ')}` : '';
+        return `Create/update ${rec.groups.length} tab group${rec.groups.length === 1 ? '' : 's'}${detail}`;
+      }
+      const tabCount = Array.isArray(rec.tabIds) ? rec.tabIds.length : 0;
+      const title = typeof rec.title === 'string' && rec.title.trim() ? ` "${rec.title.trim()}"` : '';
+      return tabCount > 0
+        ? `Group ${tabCount} tab${tabCount === 1 ? '' : 's'} into${title || ' tab group'}`
+        : `Group tabs${title}`;
+    }
+    case 'tab_ungroup': {
+      const count = Array.isArray(rec.tabIds) ? rec.tabIds.length : 0;
+      return count > 0 ? `Ungroup ${count} tab${count === 1 ? '' : 's'}` : 'Ungroup tabs';
+    }
+    case 'tab_open':
+      return typeof rec.url === 'string' ? `Open tab ${rec.url.slice(0, 80)}` : 'Open new tab';
+    case 'tab_navigate':
+      return typeof rec.url === 'string'
+        ? `Navigate tab ${rec.tabId ?? 'active'} to ${rec.url.slice(0, 80)}`
+        : 'Navigate tab';
+    case 'tab_pin':
+      return `${rec.pinned === false ? 'Unpin' : 'Pin'} tab ${rec.tabId ?? ''}`.trim();
+    case 'tab_mute':
+      return `${rec.muted === false ? 'Unmute' : 'Mute'} tab ${rec.tabId ?? ''}`.trim();
+    case 'bookmark_add':
+      return `Add bookmark "${String(rec.title || rec.url || 'Untitled').slice(0, 60)}"`;
+    case 'bookmark_remove':
+      return `Remove bookmark ${String(rec.id || '').slice(0, 40)}`.trim();
+    case 'reading_list_add':
+      return `Add to Reading List "${String(rec.title || rec.url || 'Untitled').slice(0, 60)}"`;
+    case 'artifact_create':
+      return `Create artifact "${String(rec.title || 'Untitled').slice(0, 60)}"`;
+    case 'notification_show':
+      return `Show notification "${String(rec.title || rec.message || '').slice(0, 60)}"`;
+    case 'action_toast':
+      return `Show undo banner "${String(rec.message || '').slice(0, 60)}"`;
+    case 'storage_set': {
+      const key = typeof rec.key === 'string' ? rec.key : '';
+      return key ? `Write storage key "${key}"` : 'Write extension storage';
+    }
+    case 'opfs_write':
+      return typeof rec.path === 'string' ? `Write OPFS file "${rec.path}"` : 'Write OPFS file';
+    case 'download_file':
+      return `Download ${String(rec.filename || rec.url || 'file').slice(0, 60)}`;
+    case 'chore_save_routine':
+      return 'Save repeatable 0-token local routine';
+    default:
+      return `Execute ${toolName}`;
+  }
 }
 
 export { toPiAgentTools, type ToolDefinition, type ToolRegistry };
@@ -477,6 +563,14 @@ export async function buildToolSet(
   const useScopedTools = options?.scope !== 'full' && promptLower.length > 0;
 
   const tools: ToolRegistry = {};
+  let closedTabsCount = 0;
+  const maxAutoCloseTabs =
+    !options?.dryRun &&
+    typeof options?.maxAutoCloseTabs === 'number' &&
+    Number.isFinite(options.maxAutoCloseTabs) &&
+    options.maxAutoCloseTabs > 0
+      ? Math.floor(options.maxAutoCloseTabs)
+      : null;
 
   for (const [perm, bucket] of Object.entries(TOOLS_BY_PERMISSION)) {
     const isPolicyBlocked =
@@ -495,14 +589,58 @@ export async function buildToolSet(
           ...toolObj,
           execute: async (args, execOptions) => {
             if (options?.dryRun && MUTATING_TOOL_NAMES.has(toolName)) {
+              const summary = formatDryRunActionSummary(toolName, args);
+              try {
+                options.onDryRunAction?.({ tool: toolName, summary, args });
+              } catch {
+                // ignore callback errors
+              }
               return {
                 ok: true,
                 dryRun: true,
                 simulated: true,
                 tool: toolName,
                 args,
-                message: `[DRY RUN] Would execute ${toolName}`,
+                summary,
+                message: `[DRY RUN] ${summary}`,
               };
+            }
+            if (toolName === 'tab_close' && maxAutoCloseTabs !== null) {
+              const argRec =
+                args && typeof args === 'object' && !Array.isArray(args)
+                  ? (args as Record<string, unknown>)
+                  : null;
+              const requestedCount = Array.isArray(argRec?.tabIds)
+                ? argRec.tabIds.length
+                : typeof argRec?.tabId === 'number'
+                  ? 1
+                  : 0;
+              if (closedTabsCount + requestedCount > maxAutoCloseTabs) {
+                return {
+                  ok: false,
+                  error: `Safety cap reached: refusing to close ${requestedCount} tab${requestedCount === 1 ? '' : 's'} (already closed ${closedTabsCount}/${maxAutoCloseTabs} in this run).`,
+                };
+              }
+              try {
+                const res = await toolObj.execute(args, execOptions);
+                if (Array.isArray(res)) {
+                  const actuallyClosed = res.filter(
+                    (item) =>
+                      item &&
+                      typeof item === 'object' &&
+                      (item as Record<string, unknown>).closed === true,
+                  ).length;
+                  closedTabsCount += actuallyClosed;
+                } else {
+                  closedTabsCount += requestedCount;
+                }
+                return res;
+              } catch (err: unknown) {
+                return {
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                };
+              }
             }
             try {
               return await toolObj.execute(args, execOptions);
@@ -543,12 +681,17 @@ export async function buildToolSet(
  */
 export async function buildCodeModeToolSet(
   promptText?: string,
-  options?: Pick<BuildToolSetOptions, 'allowedPermissions' | 'dryRun'>,
+  options?: Pick<
+    BuildToolSetOptions,
+    'allowedPermissions' | 'dryRun' | 'onDryRunAction' | 'maxAutoCloseTabs'
+  >,
 ): Promise<ToolRegistry> {
   return await buildToolSet(promptText, {
     scope: 'full',
     allowedPermissions: options?.allowedPermissions,
     dryRun: options?.dryRun,
+    onDryRunAction: options?.onDryRunAction,
+    maxAutoCloseTabs: options?.maxAutoCloseTabs,
   });
 }
 

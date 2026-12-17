@@ -73,6 +73,7 @@ export interface AuditEntry {
   choreIcon?: string;
   dryRun?: boolean;
   executionMode?: 'agent' | 'routine';
+  dryRunActions?: Array<{ tool: string; summary: string; args?: unknown }>;
 }
 
 export interface AuditIndexEntry {
@@ -92,6 +93,7 @@ export interface AuditIndexEntry {
   choreIcon?: string;
   dryRun?: boolean;
   executionMode?: 'agent' | 'routine';
+  dryRunActions?: Array<{ tool: string; summary: string }>;
 }
 
 /**
@@ -149,6 +151,14 @@ export async function writeAudit(entry: AuditEntry): Promise<void> {
     ...(entry.choreIcon ? { choreIcon: entry.choreIcon } : {}),
     ...(entry.dryRun ? { dryRun: true } : {}),
     ...(entry.executionMode ? { executionMode: entry.executionMode } : {}),
+    ...(Array.isArray(entry.dryRunActions) && entry.dryRunActions.length > 0
+      ? {
+          dryRunActions: entry.dryRunActions.slice(0, 50).map((a) => ({
+            tool: a.tool,
+            summary: a.summary,
+          })),
+        }
+      : {}),
   };
 
   await withKeyLock(AUDIT_INDEX_LOCK, async () => {

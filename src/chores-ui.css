@@ -1139,3 +1139,60 @@ dialog.chore-dialog::backdrop {
   background: var(--danger-soft);
   color: var(--danger);
 }
+
+/* Stacked Undo Banner, Next Run Countdown, Auto-Pause & Structured Dry-Run */
+.undo-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.pill-next {
+  background: var(--surface-subtle);
+  color: var(--accent-text);
+  border-color: rgba(79, 70, 229, 0.22);
+}
+
+.chore-autopause-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  border: 1px solid rgba(217, 119, 6, 0.32);
+  color: var(--warn);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.chore-autopause-banner .custom-icon {
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.dryrun-action-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+
+.dryrun-action-list li {
+  line-height: 1.4;
+}
+
+.dryrun-tool {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(79, 70, 229, 0.12);
+  color: var(--accent-text);
+  margin-right: 4px;
+}

@@ -24,7 +24,18 @@ import {
   type ChoreShortcutSlot,
 } from './chores';
 import { CHORE_GALLERY } from './chore-gallery';
-import { formatScheduleSummary } from './chore-scheduler';
+import { formatScheduleSummary, parseChoreAlarmName } from './chore-scheduler';
+import {
+  formatNextRunLabel,
+  normalizeDryRunActions,
+  resolveActiveUndoToasts,
+  type DryRunActionItem,
+} from './ui-format';
+import {
+  ACTIVE_UNDO_TOASTS_KEY,
+  dismissUndoToastById,
+  type ActiveUndoToast,
+} from './tools/action-toast';
 import {
   CHORE_ICON_IDS,
   CHORE_ICONS,
@@ -63,9 +74,16 @@ const COMMON_OPTIONAL_PERMS: Array<{ id: string; label: string; hint: string }> 
 
 type WorkspaceTab = 'my-chores' | 'create' | 'gallery' | 'history';
 
+interface DryRunPreviewState {
+  summary: string;
+  actions: DryRunActionItem[];
+}
+
 let chores: Chore[] = [];
 let permStatusById = new Map<string, ChorePermissionStatus>();
-let dryRunPreviewById = new Map<string, string>();
+let nextRunById = new Map<string, number>();
+let dryRunPreviewById = new Map<string, DryRunPreviewState>();
+let activeUndoStack: ActiveUndoToast[] = [];
 let grantedPermsSet = new Set<string>();
 let grantedOriginsSet = new Set<string>();
 let activeTab: WorkspaceTab = 'my-chores';
@@ -144,15 +162,68 @@ async function refreshApiKeyBadge(): Promise<void> {
 }
 
 async function refreshUndoBanner(): Promise<void> {
-  const stored = await chrome.storage.local.get('activeUndoToast');
-  const toast = stored.activeUndoToast as { message?: string; undoLabel?: string } | undefined;
+  const stored = await chrome.storage.local.get([ACTIVE_UNDO_TOASTS_KEY, 'activeUndoToast']);
+  activeUndoStack = resolveActiveUndoToasts(stored);
+  const top = activeUndoStack[0];
   const banner = $('mgr-undo-banner');
-  if (toast?.message) {
-    $('mgr-undo-text').textContent = toast.message;
-    $('mgr-btn-undo-toast').textContent = toast.undoLabel || 'Undo';
+  const countBadge = $('mgr-undo-count');
+  if (top?.message) {
+    $('mgr-undo-text').textContent = top.message;
+    $('mgr-btn-undo-toast').textContent = top.undoLabel || 'Undo';
+    if (activeUndoStack.length > 1) {
+      const moreCount = activeUndoStack.length - 1;
+      countBadge.textContent = `+${moreCount} more`;
+      countBadge.title = activeUndoStack
+        .slice(1)
+        .map((t) => t.message)
+        .join(' | ');
+      countBadge.classList.remove('hidden');
+    } else {
+      countBadge.textContent = '';
+      countBadge.classList.add('hidden');
+    }
     banner.classList.remove('hidden');
   } else {
+    countBadge.textContent = '';
+    countBadge.classList.add('hidden');
     banner.classList.add('hidden');
+  }
+}
+
+async function advanceUndoToastStack(dismissedId: string, clearBadgeIfEmpty: boolean): Promise<void> {
+  const remaining = dismissUndoToastById(activeUndoStack, dismissedId);
+  if (remaining.length > 0) {
+    const nextTop = remaining[0];
+    const patch: Record<string, unknown> = {
+      [ACTIVE_UNDO_TOASTS_KEY]: remaining,
+      activeUndoToast: nextTop,
+    };
+    if (nextTop.snapshot) {
+      patch.lastSortSnapshot = nextTop.snapshot;
+    }
+    await chrome.storage.local.set(patch);
+  } else {
+    await chrome.storage.local.remove(ACTIVE_UNDO_TOASTS_KEY);
+    if (clearBadgeIfEmpty) {
+      await sendBg({ type: 'action-toast-dismiss' });
+    }
+  }
+}
+
+async function refreshChoreAlarms(): Promise<void> {
+  nextRunById = new Map();
+  try {
+    if (chrome.alarms?.getAll) {
+      const alarms = await chrome.alarms.getAll();
+      for (const alarm of alarms) {
+        const choreId = parseChoreAlarmName(alarm.name);
+        if (choreId && typeof alarm.scheduledTime === 'number') {
+          nextRunById.set(choreId, alarm.scheduledTime);
+        }
+      }
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -175,7 +246,7 @@ async function refreshRunningStatus(): Promise<void> {
 }
 
 async function loadChores(): Promise<void> {
-  await refreshGrantedPermissions();
+  await Promise.all([refreshGrantedPermissions(), refreshChoreAlarms()]);
   const res = await sendBg<{ ok: boolean; chores?: Chore[] }>({ type: 'list-chores' });
   chores = res?.chores ?? [];
   permStatusById = new Map();
@@ -186,6 +257,16 @@ async function loadChores(): Promise<void> {
   $('mgr-subtitle').textContent = `${activeCount} active · ${chores.length} configured chores`;
   renderMyChores();
   renderGallery();
+}
+
+function renderDryRunActionsListHtml(actions: DryRunActionItem[]): string {
+  if (actions.length === 0) return '';
+  return `<ul class="dryrun-action-list">${actions
+    .map(
+      (act) =>
+        `<li><code class="dryrun-tool">${escapeHtml(act.tool)}</code><span>${escapeHtml(act.summary)}</span></li>`,
+    )
+    .join('')}</ul>`;
 }
 
 function renderMyChores(): void {
@@ -223,16 +304,30 @@ function renderMyChores(): void {
         ...(permSt?.missingOrigins ?? []),
       ];
       const sched = formatScheduleSummary(chore.schedule, chore.eventTriggers);
+      const nextRunLabel =
+        chore.enabled && chore.schedule.kind !== 'manual'
+          ? formatNextRunLabel(nextRunById.get(chore.id))
+          : null;
       const isRoutine = Boolean(chore.routine?.enabled && chore.routine.code?.trim());
       const isHybrid = isRoutine && chore.routine?.fallbackToAgent !== false;
       const modePillHtml = isRoutine
         ? `<span class="pill pill-success">${renderUiIcon('bolt', 12)} ${isHybrid ? '0-token + AI hybrid' : '0-token script'}</span>`
         : `<span class="pill pill-accent">${renderUiIcon('cpu', 12)} AI agent</span>`;
       const dryPreview = dryRunPreviewById.get(chore.id);
+      const choreExt = chore as Chore & {
+        autoPausedReason?: string;
+        consecutiveErrors?: number;
+      };
+      const autoPausedReason =
+        typeof choreExt.autoPausedReason === 'string' ? choreExt.autoPausedReason.trim() : '';
+
+      const autoPauseBannerHtml = autoPausedReason
+        ? `<div class="chore-autopause-banner" role="status">${renderChoreIconSvg('shield', 13)}<div><strong>Auto-paused:</strong> ${escapeHtml(autoPausedReason)}</div></div>`
+        : '';
 
       let statusHtml = '';
       if (dryPreview) {
-        statusHtml = `<div class="chore-last-run status-dryrun"><strong class="inline-heading">${renderUiIcon('flask', 12)} Dry-run preview:</strong> ${escapeHtml(dryPreview)}</div>`;
+        statusHtml = `<div class="chore-last-run status-dryrun"><strong class="inline-heading">${renderUiIcon('flask', 12)} Dry-run preview:</strong> ${escapeHtml(dryPreview.summary)}${renderDryRunActionsListHtml(dryPreview.actions)}</div>`;
       } else if (chore.lastSummary) {
         const cls = chore.lastStatus === 'error' ? 'status-error' : '';
         statusHtml = `<div class="chore-last-run ${cls}">${escapeHtml(chore.lastSummary)} <span style="opacity:0.75">· ${relativeTime(chore.lastRunAt)} · ${chore.runCount} run${chore.runCount === 1 ? '' : 's'}</span></div>`;
@@ -255,7 +350,9 @@ function renderMyChores(): void {
           </div>
           <div class="chore-meta">
             <span class="pill">${escapeHtml(sched)}</span>
+            ${nextRunLabel ? `<span class="pill pill-next">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(nextRunLabel)}</span>` : ''}
             ${modePillHtml}
+            ${autoPausedReason ? `<span class="pill pill-danger">Auto-paused</span>` : ''}
             ${chore.routine?.enabled && chore.routine?.runOnBoot ? '<span class="pill">Re-runs on boot</span>' : ''}
             ${chore.shortcutSlot ? `<span class="pill">${renderUiIcon('keyboard', 12)} ${escapeHtml(chore.shortcutSlot)}</span>` : ''}
             ${
@@ -266,6 +363,7 @@ function renderMyChores(): void {
                   : ''
             }
           </div>
+          ${autoPauseBannerHtml}
           ${statusHtml}
           <div class="chore-actions">
             <div class="chore-actions-left">
@@ -405,7 +503,13 @@ async function runChore(
       dryRun,
     });
     if (dryRun) {
-      dryRunPreviewById.set(choreId, entry?.summary || 'Dry-run finished');
+      const actions = normalizeDryRunActions(
+        (entry as (AuditEntry & { dryRunActions?: unknown }) | undefined)?.dryRunActions,
+      );
+      dryRunPreviewById.set(choreId, {
+        summary: entry?.summary || 'Dry-run finished',
+        actions,
+      });
       showToast('Dry run complete — no browser changes were made.');
     } else {
       dryRunPreviewById.delete(choreId);
@@ -887,9 +991,17 @@ async function loadHistoryTab(): Promise<void> {
                   `<div style="margin-top:6px;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word"><strong>#${idx + 1} ${escapeHtml(tc.name)}</strong> (${tc.durationMs ?? 0}ms)\nargs: ${escapeHtml(JSON.stringify(tc.args ?? {}))}\nresult: ${escapeHtml(JSON.stringify(tc.result ?? tc.error ?? null).slice(0, 600))}</div>`,
               )
               .join('');
+            const dryActions = normalizeDryRunActions(
+              (entry as AuditEntry & { dryRunActions?: unknown }).dryRunActions,
+            );
+            const dryActionsHtml =
+              dryActions.length > 0
+                ? `<div class="chore-last-run status-dryrun" style="margin-top:6px"><strong>Planned actions (${dryActions.length}):</strong>${renderDryRunActionsListHtml(dryActions)}</div>`
+                : '';
             box.innerHTML = `
               <div class="field-hint">Model: ${escapeHtml(entry.provider)} / ${escapeHtml(entry.model)} · Steps: ${entry.steps ?? 0}</div>
               ${entry.error ? `<div class="chore-last-run status-error" style="margin-top:4px">${escapeHtml(entry.error)}</div>` : ''}
+              ${dryActionsHtml}
               ${callsHtml || '<div class="field-hint" style="margin-top:4px">No tool calls recorded.</div>'}
             `;
           }
@@ -932,7 +1044,7 @@ function renderEditorChecklists(chore: Partial<Chore>): void {
         <input type="checkbox" class="ed-perm-cb" value="${escapeHtml(p.id)}" ${selectedPerms.has(p.id) ? 'checked' : ''} />
         <span>
           <strong>${escapeHtml(p.label)}</strong>
-          <div class="field-hint">${isGranted ? '✓ Granted' : 'Will request'}</div>
+          <div class="field-hint">${isGranted ? 'Granted' : 'Will request'}</div>
         </span>
       </label>`;
   }).join('');
@@ -982,6 +1094,20 @@ function renderEditorIconPicker(selected: ChoreIconId): void {
   });
 }
 
+function updateRollbackButtonVisibility(chore?: Chore): void {
+  const rollbackBtn = $('btn-ed-rollback-routine') as HTMLButtonElement;
+  const prevRoutine = (
+    chore as (Chore & { previousRoutine?: { code?: string } }) | undefined
+  )?.previousRoutine;
+  const hasPrevious = Boolean(
+    chore?.id &&
+      prevRoutine &&
+      typeof prevRoutine.code === 'string' &&
+      prevRoutine.code.trim().length > 0,
+  );
+  rollbackBtn.classList.toggle('hidden', !hasPrevious);
+}
+
 function openEditor(chore?: Chore): void {
   const dialog = $('chore-editor-dialog') as HTMLDialogElement;
   editingChoreId = chore?.id ? chore.id : null;
@@ -1019,10 +1145,11 @@ function openEditor(chore?: Chore): void {
   ($('ed-routine-fallback') as HTMLInputElement).checked = chore?.routine?.fallbackToAgent !== false;
   ($('ed-routine-boot') as HTMLInputElement).checked = Boolean(chore?.routine?.runOnBoot);
   ($('ed-routine-code') as HTMLTextAreaElement).value = chore?.routine?.code || '';
+  updateRollbackButtonVisibility(chore);
 
   const dryOut = $('ed-dryrun-output');
   dryOut.classList.add('hidden');
-  dryOut.textContent = '';
+  dryOut.innerHTML = '';
 
   updateScheduleFieldVisibility();
   dialog.showModal();
@@ -1147,12 +1274,21 @@ async function init(): Promise<void> {
 
   // Undo & Running banners
   $('mgr-btn-undo-toast').addEventListener('click', async () => {
+    const top = activeUndoStack[0];
     const res = await sendBg<{ ok: boolean }>({ type: 'action-toast-undo' });
+    if (top) {
+      await advanceUndoToastStack(top.id, false);
+    }
     showToast(res?.ok ? 'Reverted last chore actions' : 'Nothing to undo');
     await Promise.all([refreshUndoBanner(), loadHistoryTab()]);
   });
   $('mgr-btn-dismiss-toast').addEventListener('click', async () => {
-    await sendBg({ type: 'action-toast-dismiss' });
+    const top = activeUndoStack[0];
+    if (top) {
+      await advanceUndoToastStack(top.id, true);
+    } else {
+      await sendBg({ type: 'action-toast-dismiss' });
+    }
     await refreshUndoBanner();
   });
   $('mgr-btn-stop').addEventListener('click', async () => {
@@ -1386,6 +1522,35 @@ async function init(): Promise<void> {
     }
   });
 
+  $('btn-ed-rollback-routine').addEventListener('click', async () => {
+    if (!editingChoreId) return;
+    const btn = $('btn-ed-rollback-routine') as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Rolling back...';
+    try {
+      const res = await sendBg<{ ok: boolean; chore?: Chore; error?: string }>({
+        type: 'rollback-chore-routine',
+        choreId: editingChoreId,
+      });
+      if (!res?.ok || !res.chore) {
+        throw new Error(res?.error || 'No previous local script available to restore');
+      }
+      ($('ed-routine-code') as HTMLTextAreaElement).value = res.chore.routine?.code || '';
+      ($('ed-routine-enabled') as HTMLInputElement).checked = Boolean(res.chore.routine?.enabled);
+      ($('ed-routine-fallback') as HTMLInputElement).checked =
+        res.chore.routine?.fallbackToAgent !== false;
+      ($('ed-routine-boot') as HTMLInputElement).checked = Boolean(res.chore.routine?.runOnBoot);
+      updateRollbackButtonVisibility(res.chore);
+      showToast('Restored previous local script.');
+      await loadChores();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `${renderUiIcon('undo', 13)} Rollback Previous Script`;
+    }
+  });
+
   $('btn-ed-compile-routine').addEventListener('click', async () => {
     const draft = collectEditorChore();
     const saveRes = await sendBg<{ ok: boolean; chore?: Chore }>({
@@ -1413,6 +1578,8 @@ async function init(): Promise<void> {
       ($('ed-routine-boot') as HTMLInputElement).checked = Boolean(res.routine.runOnBoot);
       showToast(res.notes || 'Generated 0-token local script! Test it with Dry Run.');
       await loadChores();
+      const refreshed = chores.find((c) => c.id === editingChoreId);
+      updateRollbackButtonVisibility(refreshed);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1459,7 +1626,14 @@ async function init(): Promise<void> {
         choreId: saveRes.chore.id,
         dryRun: true,
       });
-      out.textContent = `Dry-run result (${entry.executionMode === 'routine' ? '0 tokens' : `${(entry.tokens?.input ?? 0) + (entry.tokens?.output ?? 0)} tokens`}): ${entry.summary}`;
+      const tokenNote =
+        entry.executionMode === 'routine'
+          ? '0 tokens'
+          : `${(entry.tokens?.input ?? 0) + (entry.tokens?.output ?? 0)} tokens`;
+      const actions = normalizeDryRunActions(
+        (entry as (AuditEntry & { dryRunActions?: unknown }) | undefined)?.dryRunActions,
+      );
+      out.innerHTML = `<strong>Dry-run result (${escapeHtml(tokenNote)}):</strong> ${escapeHtml(entry.summary || 'Dry-run finished')}${renderDryRunActionsListHtml(actions)}`;
       await loadChores();
     } catch (err) {
       out.textContent = `Dry-run error: ${err instanceof Error ? err.message : String(err)}`;
@@ -1501,9 +1675,15 @@ async function init(): Promise<void> {
   const statusInterval = window.setInterval(() => {
     void refreshRunningStatus();
   }, 1800);
+  const alarmInterval = window.setInterval(() => {
+    if (activeTab === 'my-chores') {
+      void refreshChoreAlarms().then(() => renderMyChores());
+    }
+  }, 30_000);
   window.addEventListener('pagehide', () => {
     voiceController?.stop();
     window.clearInterval(statusInterval);
+    window.clearInterval(alarmInterval);
   });
 }
 

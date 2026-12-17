@@ -92,8 +92,16 @@ import {
   executeCodeMode,
   tryRunSavedEventScripts,
 } from './code-mode';
-import { setActiveChoreIdForRoutineTool } from './tools/chore-save-routine';
-import { setChromeBridgeDryRun } from './chrome-bridge';
+import {
+  setActiveChoreIdForRoutineTool,
+  setRoutineSandboxValidator,
+} from './tools/chore-save-routine';
+import {
+  ACTIVE_UNDO_TOASTS_KEY,
+  dismissUndoToastById,
+  type ActiveUndoToast,
+} from './tools/action-toast';
+import { setChromeBridgeDryRun, getChromeBridgeDryRun } from './chrome-bridge';
 import {
   CHORES_STORAGE_KEY,
   clearPendingPermissionAction,
@@ -106,12 +114,14 @@ import {
   deleteChore,
   setChoreEnabled,
   recordChoreRunResult,
+  rollbackChoreRoutine,
   getChorePermissionStatus,
   parseImportedChoresJson,
   upgradeGalleryChoresWithoutRoutines,
   type Chore,
 } from './chores';
 import {
+  choreAlarmName,
   parseChoreAlarmName,
   syncChoreAlarm,
   syncAllChoreAlarms,
@@ -119,6 +129,14 @@ import {
   recordChoreScheduledRunAt,
   getChoreLastScheduledRunAt,
 } from './chore-scheduler';
+import {
+  DEFAULT_GUARDRAILS,
+  loadGuardrails,
+  checkDailyBudget,
+  checkPerChoreEventRateLimit,
+  shouldDedupeQueuedRun,
+  evaluateConsecutiveFailure,
+} from './chore-guardrails';
 import { draftChoreFromDescription, compileChoreToRoutine } from './chore-ai';
 
 interface QueuedChoreRun {
@@ -133,6 +151,52 @@ interface QueuedChoreRun {
 
 const runQueue: QueuedChoreRun[] = [];
 let isProcessingRunQueue = false;
+
+// Validate agent-authored routines inside the MV3 sandbox against a dry-run scoped toolset
+// before `chore_save_routine` persists them onto a chore.
+setRoutineSandboxValidator(async ({ choreId, code }) => {
+  const targetChore = await getChore(choreId);
+  if (!targetChore) {
+    return { ok: false, error: `Chore '${choreId}' not found.` };
+  }
+  const dryRunTools = await buildCodeModeToolSet(targetChore.prompt, {
+    allowedPermissions: targetChore.permissions,
+    dryRun: true,
+  });
+  const prevBridgeDryRun = getChromeBridgeDryRun();
+  setChromeBridgeDryRun(true);
+  try {
+    const outcome = await executeCodeMode({
+      code,
+      input: {
+        choreId: targetChore.id,
+        choreName: targetChore.name,
+        trigger: 'manual',
+        dryRun: true,
+        settings: targetChore.settings ?? {},
+        event: null,
+        now: Date.now(),
+      },
+      timeoutMs: 15_000,
+      maxToolCalls: 40,
+      runContext: {
+        runId: `validate_${Date.now()}`,
+        tools: dryRunTools,
+      },
+    });
+    if (!outcome.ok) {
+      return { ok: false, error: outcome.error || 'Sandbox execution failed.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    setChromeBridgeDryRun(prevBridgeDryRun);
+  }
+});
 
 async function syncAllSchedules(forceReset = false): Promise<void> {
   try {
@@ -511,6 +575,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         const compiled = await compileChoreToRoutine(chore, cfg);
         sendResponse({ ok: true, ...compiled });
+      } else if (msgType === 'rollback-chore-routine') {
+        const choreId = String(msg.choreId || '');
+        const updated = await rollbackChoreRoutine(choreId);
+        if (updated) {
+          await syncChoreAlarm(updated, false);
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({
+          ok: Boolean(updated),
+          chore: updated,
+          ...(updated ? {} : { error: 'No previous routine available to roll back.' }),
+        });
+      } else if (msgType === 'get-chore-alarms') {
+        const alarmMap: Record<string, number> = {};
+        if (chrome.alarms?.getAll) {
+          const allAlarms = await chrome.alarms.getAll();
+          for (const alarm of allAlarms) {
+            const choreId = parseChoreAlarmName(alarm.name);
+            if (choreId && typeof alarm.scheduledTime === 'number') {
+              alarmMap[choreId] = alarm.scheduledTime;
+            }
+          }
+        }
+        sendResponse(alarmMap);
       } else if (msgType === 'sync-chores' || msgType === 'reschedule-alarm') {
         await syncAllSchedules(true);
         startEvents(handleDispatchedEvent, fastPathEventRunner).catch(() => {});
@@ -549,18 +637,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const journalRes = await undoLastRun(choreId);
         sendResponse(journalRes);
       } else if (msgType === 'action-toast-undo') {
+        const stored = await chrome.storage.local.get([ACTIVE_UNDO_TOASTS_KEY, 'activeUndoToast']);
+        const stack = Array.isArray(stored[ACTIVE_UNDO_TOASTS_KEY])
+          ? (stored[ACTIVE_UNDO_TOASTS_KEY] as ActiveUndoToast[])
+          : stored.activeUndoToast
+            ? [stored.activeUndoToast as ActiveUndoToast]
+            : [];
+        const targetId = typeof msg.toastId === 'string' ? msg.toastId : stack[0]?.id;
+        const targetToast = stack.find((t) => t.id === targetId) ?? stack[0];
         const snapRes = await restoreTabSnapshot();
-        const journalRes = await undoLastRun();
+        const journalRes = await undoLastRun(targetToast?.choreId);
+        if (targetToast) {
+          const remaining = dismissUndoToastById(stack, targetToast.id);
+          if (remaining.length > 0) {
+            await chrome.storage.local.set({
+              [ACTIVE_UNDO_TOASTS_KEY]: remaining,
+              activeUndoToast: remaining[0],
+              ...(remaining[0].snapshot ? { lastSortSnapshot: remaining[0].snapshot } : {}),
+            });
+          } else {
+            await chrome.storage.local.remove([
+              ACTIVE_UNDO_TOASTS_KEY,
+              'activeUndoToast',
+              'lastSortSnapshot',
+            ]);
+          }
+        }
         sendResponse({ ok: snapRes.ok || journalRes.ok, snapRes, journalRes });
       } else if (msgType === 'action-toast-dismiss') {
-        await chrome.storage.local.remove(['activeUndoToast', 'lastSortSnapshot']);
+        const stored = await chrome.storage.local.get([ACTIVE_UNDO_TOASTS_KEY, 'activeUndoToast']);
+        const stack = Array.isArray(stored[ACTIVE_UNDO_TOASTS_KEY])
+          ? (stored[ACTIVE_UNDO_TOASTS_KEY] as ActiveUndoToast[])
+          : stored.activeUndoToast
+            ? [stored.activeUndoToast as ActiveUndoToast]
+            : [];
+        const targetId = typeof msg.toastId === 'string' ? msg.toastId : stack[0]?.id;
+        const remaining = targetId ? dismissUndoToastById(stack, targetId) : [];
+        if (remaining.length > 0) {
+          await chrome.storage.local.set({
+            [ACTIVE_UNDO_TOASTS_KEY]: remaining,
+            activeUndoToast: remaining[0],
+            ...(remaining[0].snapshot ? { lastSortSnapshot: remaining[0].snapshot } : {}),
+          });
+        } else {
+          await chrome.storage.local.remove([
+            ACTIVE_UNDO_TOASTS_KEY,
+            'activeUndoToast',
+            'lastSortSnapshot',
+          ]);
+        }
         try {
-          await chrome.action.setBadgeText({ text: '' });
-          await chrome.action.setTitle({ title: chrome.runtime.getManifest().name });
+          if (remaining.length === 0) {
+            await chrome.action.setBadgeText({ text: '' });
+            await chrome.action.setTitle({ title: chrome.runtime.getManifest().name });
+          }
         } catch {
           // ignore
         }
-        sendResponse({ ok: true });
+        sendResponse({ ok: true, remainingCount: remaining.length });
       } else if (msgType === 'get-live-logs') {
         sendResponse(await getLiveLogs());
       } else if (msgType === 'get-run-status') {
@@ -623,6 +757,23 @@ async function queueChoreRun(params: {
   triggerEvent?: { at: number; source: string; payload: unknown };
   dryRun?: boolean;
 }): Promise<AuditEntry> {
+  if (shouldDedupeQueuedRun(runQueue, params)) {
+    const now = Date.now();
+    return {
+      runId: newRunId(),
+      startedAt: now,
+      finishedAt: now,
+      trigger: params.trigger,
+      status: 'skipped',
+      provider: 'queue-dedupe',
+      model: 'none',
+      summary: `Skipped duplicate pending ${params.trigger} run for chore '${params.choreId}'.`,
+      toolCalls: [],
+      tokens: { input: 0, output: 0, estimatedCost: 0 },
+      choreId: params.choreId,
+      dryRun: Boolean(params.dryRun),
+    };
+  }
   return await new Promise<AuditEntry>((resolve, reject) => {
     runQueue.push({
       ...params,
@@ -692,35 +843,121 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
   let streamLogger: ReturnType<typeof createRunStreamLogger> | null = null;
   let cfgProvider: Provider = 'google';
   let cfgModel = '';
+  let guardrails = { ...DEFAULT_GUARDRAILS };
   const toolCalls: AuditToolCall[] = [];
+  const dryRunActions: Array<{ tool: string; summary: string; args?: unknown }> = [];
+  const onDryRunAction = isDryRun
+    ? (action: { tool: string; summary: string; args?: unknown }) => {
+        dryRunActions.push(action);
+      }
+    : undefined;
   let tokens = { input: 0, output: 0, estimatedCost: 0 };
 
   const finalize = async (entry: AuditEntry): Promise<AuditEntry> => {
-    await writeAudit(entry);
+    const enrichedEntry: AuditEntry =
+      isDryRun && dryRunActions.length > 0 && !entry.dryRunActions
+        ? { ...entry, dryRunActions }
+        : entry;
+    await writeAudit(enrichedEntry);
     if (!isDryRun) {
-      await recordChoreRunResult(chore.id, {
-        runId: entry.runId,
-        at: entry.finishedAt ?? Date.now(),
-        status: entry.status,
-        summary: entry.summary,
-        incrementCount: entry.status === 'ok',
-      });
+      if (enrichedEntry.status === 'error') {
+        const failureEval = evaluateConsecutiveFailure({
+          consecutiveErrors: chore.consecutiveErrors,
+          maxConsecutiveErrors: guardrails.maxConsecutiveErrors,
+          trigger: req.trigger,
+        });
+        if (failureEval.shouldAutoPause) {
+          const autoPausedReason = `Auto-paused after ${failureEval.nextCount} consecutive automatic errors. Last error: ${enrichedEntry.summary.slice(0, 140)}`;
+          await setChoreEnabled(chore.id, false);
+          await recordChoreRunResult(chore.id, {
+            runId: enrichedEntry.runId,
+            at: enrichedEntry.finishedAt ?? Date.now(),
+            status: enrichedEntry.status,
+            summary: enrichedEntry.summary,
+            incrementCount: false,
+            consecutiveErrors: failureEval.nextCount,
+            autoPausedReason,
+          });
+          try {
+            await chrome.alarms?.clear(choreAlarmName(chore.id));
+          } catch {
+            // ignore
+          }
+          try {
+            if (chrome.notifications?.create) {
+              await chrome.notifications.create(`chore-autopaused-${chore.id}-${Date.now()}`, {
+                type: 'basic',
+                iconUrl: chrome.runtime.getURL('icon-128.png'),
+                title: `Chore auto-paused: ${chore.name}`,
+                message: autoPausedReason,
+              });
+            }
+          } catch {
+            // ignore notification errors
+          }
+        } else {
+          await recordChoreRunResult(chore.id, {
+            runId: enrichedEntry.runId,
+            at: enrichedEntry.finishedAt ?? Date.now(),
+            status: enrichedEntry.status,
+            summary: enrichedEntry.summary,
+            incrementCount: false,
+            consecutiveErrors: failureEval.nextCount,
+          });
+        }
+      } else {
+        await recordChoreRunResult(chore.id, {
+          runId: enrichedEntry.runId,
+          at: enrichedEntry.finishedAt ?? Date.now(),
+          status: enrichedEntry.status,
+          summary: enrichedEntry.summary,
+          incrementCount: enrichedEntry.status === 'ok',
+        });
+      }
     }
     try {
-      chrome.runtime.sendMessage({ type: 'chores-updated', choreId: chore.id, entry }).catch(() => {});
+      chrome.runtime
+        .sendMessage({ type: 'chores-updated', choreId: chore.id, entry: enrichedEntry })
+        .catch(() => {});
     } catch {
       // ignore
     }
-    return entry;
+    return enrichedEntry;
   };
 
   try {
     const cfg = await getConfig();
     cfgProvider = cfg.provider;
     cfgModel = cfg.model;
+    guardrails = await loadGuardrails();
 
-    // 1. Event storm circuit breaker
+    // 1. Event storm circuit breaker (per-chore first so one noisy chore never starves others)
     if (req.trigger === 'event') {
+      const perChoreLimit = checkPerChoreEventRateLimit(chore.id, {
+        maxRuns: 8,
+        windowMs: 5 * 60_000,
+      });
+      if (!perChoreLimit.allowed) {
+        const retrySec = Math.ceil(perChoreLimit.retryAfterMs / 1000);
+        const msg = `Chore "${chore.name}" event rate-limited (${perChoreLimit.recentCount} runs in 5m; retry in ~${retrySec}s).`;
+        return await finalize({
+          runId,
+          startedAt,
+          finishedAt: Date.now(),
+          trigger: req.trigger,
+          status: 'skipped',
+          provider: cfg.provider,
+          model: cfg.model,
+          summary: msg,
+          toolCalls: [],
+          tokens,
+          choreId: chore.id,
+          choreName: chore.name,
+          choreIcon: chore.icon,
+          dryRun: isDryRun,
+        });
+      }
+
       const cb = await checkEventRunCircuitBreaker({ maxRuns: 15, windowMs: 5 * 60_000 });
       if (!cb.allowed) {
         const retrySec = Math.ceil(cb.retryAfterMs / 1000);
@@ -815,9 +1052,13 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
     keepalive = startServiceWorkerKeepalive(abortController);
 
     // Build strictly chore-scoped toolsets
+    const maxAutoCloseTabs =
+      req.trigger !== 'manual' && !isDryRun ? guardrails.maxAutoCloseTabs : undefined;
     const scopedCodeModeTools = await buildCodeModeToolSet(chore.prompt, {
       allowedPermissions: chore.permissions,
       dryRun: isDryRun,
+      onDryRunAction,
+      maxAutoCloseTabs,
     });
 
     setActiveRunToolContext({
@@ -946,6 +1187,44 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
     }
 
     // 5. Pi SDK LLM Agent Loop Path
+    // Enforce daily LLM spend budget (0-token local routines and manual dry runs are always allowed)
+    if (!(isDryRun && req.trigger === 'manual') && guardrails.dailyBudgetUsd > 0) {
+      const auditIndex = await getAuditIndex();
+      const budget = checkDailyBudget({
+        auditIndex,
+        dailyBudgetUsd: guardrails.dailyBudgetUsd,
+      });
+      if (!budget.allowed) {
+        const msg = `Daily LLM budget reached ($${budget.spentTodayUsd.toFixed(2)} / $${budget.budgetUsd.toFixed(2)} spent today). Skipping AI run for "${chore.name}". Adjust the daily budget in Options or use a 0-token local script.`;
+        void emitAgentLog(
+          {
+            runId,
+            channel: 'error',
+            title: `${chore.name}: Daily budget reached`,
+            body: msg,
+          },
+          'Daily budget reached',
+        );
+        return await finalize({
+          runId,
+          startedAt,
+          finishedAt: Date.now(),
+          trigger: req.trigger,
+          status: 'skipped',
+          provider: cfg.provider,
+          model: cfg.model,
+          summary: msg,
+          toolCalls,
+          tokens,
+          choreId: chore.id,
+          choreName: chore.name,
+          choreIcon: chore.icon,
+          dryRun: isDryRun,
+          executionMode: 'agent',
+        });
+      }
+    }
+
     const apiKey = activeKey(cfg);
     if (!apiKey) {
       const msg = `No ${cfg.provider} API key configured. Open Settings to add a key (or enable a 0-token local script on this chore).`;
@@ -980,6 +1259,8 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
     const customTools = await buildToolSet(chore.prompt, {
       allowedPermissions: chore.permissions,
       dryRun: isDryRun,
+      onDryRunAction,
+      maxAutoCloseTabs,
     });
     const agentTools = toPiAgentTools(customTools);
     const codeModePrompt = await buildRuntimeCodeModePrompt(scopedCodeModeTools);

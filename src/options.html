@@ -356,39 +356,12 @@
         line-height: 1.4;
       }
 
-      /* Schedule Presets */
-      .schedule-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-      }
-      .preset-chips {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-      .preset-chip {
-        font-size: 11.5px;
-        font-weight: 600;
-        padding: 5px 10px;
-        border-radius: 6px;
-        background: var(--color-card-muted);
-        border: 1px solid var(--color-border);
-        color: var(--color-text-secondary);
-        cursor: pointer;
-        transition: all 0.15s ease;
-      }
-      .preset-chip:hover {
-        border-color: var(--color-accent);
-        color: var(--color-accent);
-        background: var(--color-accent-tint);
-      }
-      .preset-chip.active {
-        border-color: var(--color-accent);
-        color: #ffffff;
-        background: var(--color-accent);
+      /* Guardrails Grid */
+      .guardrails-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 16px;
+        align-items: start;
       }
 
       /* Action Bar */
@@ -596,7 +569,6 @@
       .nav-link:focus-visible,
       .provider-card:focus-visible,
       .model-chip:focus-visible,
-      .preset-chip:focus-visible,
       .btn:focus-visible,
       .input-action-btn:focus-visible,
       .audit-row .expand:focus-visible {
@@ -612,18 +584,12 @@
         <div class="header-title-box">
           <img id="extIcon" src="../icon-32.png" alt="icon" />
           <h1>
-            <span id="extName">Prompt in a Box</span>
+            <span id="extName">Chores</span>
             <span id="versionBadge" class="version-badge"></span>
             <span id="policyBadge" class="policy-badge" style="display: none;">Policy Active (config.json)</span>
           </h1>
         </div>
         <nav class="header-nav">
-          <a id="navStudio" class="nav-link" href="studio.html" style="display: none;">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"></path>
-            </svg>
-            Studio
-          </a>
           <a id="navArtifacts" class="nav-link" href="artifacts.html">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -641,7 +607,7 @@
         </nav>
       </header>
 
-      <p class="subtitle">Your prompt is the program. Configure provider credentials, model selection, automation schedule, and inspect the runtime audit trace.</p>
+      <p class="subtitle">Configure AI provider credentials, model selection, safety guardrails, optional permissions, and inspect the Chores execution audit trace.</p>
 
       <!-- Onboarding Banner -->
       <div id="onboarding" class="onboarding" hidden>
@@ -698,29 +664,33 @@
         </div>
       </fieldset>
 
-      <!-- Automation Schedule -->
-      <fieldset id="scheduleFieldset">
-        <legend>Automation Schedule</legend>
-        <label for="alarmMinutes">Run agent prompt periodically</label>
-        <div class="schedule-row">
-          <input id="alarmMinutes" type="number" min="0" max="1440" style="width: 110px;" />
-          <div id="schedulePresets" class="preset-chips">
-            <button type="button" class="preset-chip" data-min="0">Never</button>
-            <button type="button" class="preset-chip" data-min="5">5m</button>
-            <button type="button" class="preset-chip" data-min="15">15m</button>
-            <button type="button" class="preset-chip" data-min="30">30m</button>
-            <button type="button" class="preset-chip" data-min="60">1h</button>
-            <button type="button" class="preset-chip" data-min="240">4h</button>
+      <!-- Safety & Guardrails -->
+      <fieldset id="guardrailsFieldset">
+        <legend>Safety &amp; Guardrails</legend>
+        <div class="hint" style="margin-bottom: 14px;">Protect your browser and API budget during automated background runs. Per-chore schedules are configured directly on each chore card in the Chores Workspace.</div>
+        <div class="guardrails-grid">
+          <div>
+            <label for="dailyBudgetUsd">Daily LLM Budget (USD)</label>
+            <input id="dailyBudgetUsd" type="number" min="0" step="0.1" value="1.0" />
+            <div class="hint">Estimated daily spend cap for AI runs. Set to <code>$0</code> for an unlimited daily budget (0-token local scripts always run free).</div>
+          </div>
+          <div>
+            <label for="maxAutoCloseTabs">Max Auto-Closed Tabs per Run</label>
+            <input id="maxAutoCloseTabs" type="number" min="1" max="500" step="1" value="15" />
+            <div class="hint">Maximum tabs a scheduled or event-triggered chore may close in a single run before the safety cap blocks further closes.</div>
+          </div>
+          <div>
+            <label for="maxConsecutiveErrors">Auto-Pause After Consecutive Errors</label>
+            <input id="maxConsecutiveErrors" type="number" min="1" max="50" step="1" value="4" />
+            <div class="hint">Automatically pause a scheduled or event chore after this many back-to-back automatic failures.</div>
           </div>
         </div>
-        <div class="hint" id="scheduleHint">Interval in minutes between automatic service worker wakeup runs. Set to 0 (Never) to disable periodic wakeups.</div>
       </fieldset>
 
       <!-- Main Action Bar -->
       <div class="main-actions">
         <button id="save" class="btn btn-primary">Save Settings</button>
         <button id="test" class="btn">Test Connection</button>
-        <button id="runNow" class="btn">Run Agent Now</button>
       </div>
 
       <!-- Audit Section -->

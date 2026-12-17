@@ -74,7 +74,7 @@ const stripNodeDynamicImportsPlugin = {
       { filter: /@earendil-works\/pi-ai\/dist\/env-api-keys\.js$/ },
       (args) => {
         const src = readFileSync(args.path, 'utf8').replace(
-          /const dynamicImport = \(specifier\) => import\([^)]+\);/,
+          /const dynamicImport = \(specifier\) => import\([^\n;]+\);/,
           'const dynamicImport = () => Promise.reject(new Error("Node builtins unavailable in browser"));',
         );
         return { contents: src, loader: 'js' };
@@ -121,15 +121,16 @@ const staticAssets = [
 
 function assertNoDynamicImportInServiceWorker(filePath) {
   const code = readFileSync(filePath, 'utf8');
-  // Strip single/double-quoted string literals so error messages mentioning `import('node:buffer')`
-  // don't trigger false positives, while catching any real dynamic `import(...)` call.
-  const withoutStrings = code
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/'(?:\\.|[^'\\])*'/g, "''");
-  const match = withoutStrings.match(/\bimport\s*\(/);
+  // Strip JS comments and single-line quoted strings (never crossing newlines) so
+  // apostrophes inside comments cannot mask real dynamic `import(...)` calls.
+  const stripped = code.replace(
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g,
+    ' ',
+  );
+  const match = stripped.match(/\bimport\s*\(/);
   if (match) {
     const idx = match.index ?? 0;
-    const snippet = withoutStrings.slice(Math.max(0, idx - 40), idx + 80);
+    const snippet = stripped.slice(Math.max(0, idx - 40), idx + 80);
     throw new Error(
       `Dynamic import() detected in MV3 service worker bundle (${filePath}): ${snippet}`,
     );

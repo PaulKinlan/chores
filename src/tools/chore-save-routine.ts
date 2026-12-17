@@ -10,10 +10,20 @@ import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineTool } from './define';
 import { updateChoreRoutine } from '../chores';
 
+export type RoutineSandboxValidator = (params: {
+  choreId: string;
+  code: string;
+}) => Promise<{ ok: boolean; error?: string }>;
+
 let activeChoreIdForRoutineTool: string | null = null;
+let routineSandboxValidator: RoutineSandboxValidator | null = null;
 
 export function setActiveChoreIdForRoutineTool(choreId: string | null): void {
   activeChoreIdForRoutineTool = choreId;
+}
+
+export function setRoutineSandboxValidator(fn: RoutineSandboxValidator | null): void {
+  routineSandboxValidator = fn;
 }
 
 export const choreSaveRoutine = defineTool({
@@ -55,6 +65,27 @@ export const choreSaveRoutine = defineTool({
         ok: false,
         error: 'Routine code is too short. Provide a complete async JS script body.',
       };
+    }
+
+    if (routineSandboxValidator) {
+      let validation: { ok: boolean; error?: string };
+      try {
+        validation = await routineSandboxValidator({
+          choreId: activeChoreIdForRoutineTool,
+          code,
+        });
+      } catch (err: unknown) {
+        validation = {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      if (!validation.ok) {
+        return {
+          ok: false,
+          error: `Routine validation failed in dry-run sandbox (existing chore routine unchanged): ${validation.error || 'Unknown error'}`,
+        };
+      }
     }
 
     const updated = await updateChoreRoutine(activeChoreIdForRoutineTool, {
