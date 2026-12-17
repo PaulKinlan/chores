@@ -1,0 +1,92 @@
+{
+  "manifest_version": 3,
+  "name": "Chores",
+  "version": "0.1.0",
+  "description": "Define and run recurring browser chores — organize tabs, tidy bookmarks, summarize your day, and automate routine tasks with one-click undo.",
+  "background": {
+    "service_worker": "dist/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "dist/popup.html",
+    "default_title": "Chores — Browser Task Runner",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png"
+    }
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "options_ui": {
+    "page": "dist/options.html",
+    "open_in_tab": true
+  },
+  "side_panel": {
+    "default_path": "dist/sidepanel.html"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "offscreen",
+    "sidePanel",
+    "idle",
+    "notifications"
+  ],
+  "optional_permissions": [
+    "tabs",
+    "tabGroups",
+    "bookmarks",
+    "history",
+    "downloads",
+    "readingList",
+    "scripting",
+    "sessions",
+    "topSites",
+    "webNavigation",
+    "contextMenus",
+    "clipboardWrite",
+    "clipboardRead",
+    "cookies",
+    "browsingData",
+    "pageCapture",
+    "search",
+    "tts",
+    "power",
+    "system.cpu",
+    "system.memory",
+    "system.storage",
+    "system.display"
+  ],
+  "host_permissions": [
+    "https://api.anthropic.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.openai.com/*"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "run-chore-1": {
+      "description": "Run Chore Shortcut 1"
+    },
+    "run-chore-2": {
+      "description": "Run Chore Shortcut 2"
+    },
+    "run-chore-3": {
+      "description": "Run Chore Shortcut 3"
+    }
+  },
+  "sandbox": {
+    "pages": [
+      "dist/sandbox.html"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; frame-src 'self' about: blob: data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com;",
+    "sandbox": "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:; form-action 'none';"
+  }
+}

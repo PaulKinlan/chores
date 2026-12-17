@@ -1,0 +1,30 @@
+{
+  "name": "chores",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Define and schedule recurring AI-powered browser chores — organize tabs, tidy bookmarks, summarize browsing, and automate repetitive browser tasks with one-click undo and zero-token local scripts.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.js",
+    "build:prod": "node build.js --prod",
+    "watch": "node build.js --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.js",
+    "icons": "node scripts/gen-icons.js"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-schema": "^1.10.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.5",
+    "esbuild": "^0.28.2",
+    "sharp": "^0.35.5",
+    "typescript": "^6.0.3"
+  }
+}

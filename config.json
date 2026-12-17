@@ -1,0 +1,109 @@
+{
+  "version": "0.1.0",
+  "providers": {
+    "allowed": [
+      "google",
+      "anthropic",
+      "openai"
+    ],
+    "default": "google",
+    "lockProvider": false
+  },
+  "models": {
+    "default": "gemini-4-hydrogen",
+    "lockModel": false,
+    "allowCustomModelInput": true,
+    "allowed": {
+      "anthropic": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5"
+      ],
+      "google": [
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.5-flash"
+      ],
+      "openai": [
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-5.6",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "o4-mini"
+      ]
+    }
+  },
+  "schedule": {
+    "defaultAlarmMinutes": 0,
+    "lockSchedule": false
+  },
+  "providerTools": {
+    "disabledByDefault": [],
+    "lockProviderTools": false
+  },
+  "ui": {
+    "showAgentUI": false,
+    "showStudio": false,
+    "showCosts": true,
+    "showTokenUsage": true,
+    "showToolCallDetails": true,
+    "showHistory": true,
+    "showVersionBadge": true,
+    "showPolicyBadge": false,
+    "showPopupHeader": true,
+    "showViewSwitcher": true,
+    "showStatusCard": true,
+    "showKeyStatusBadge": true,
+    "showScheduleSummary": true,
+    "showRecentArtifacts": true,
+    "showPopupFooter": true,
+    "allowSettingsAccess": true,
+    "allowSidePanel": true,
+    "showSidePanelHeader": true,
+    "showSidePanelStatusBar": true,
+    "showActivityDrawer": true,
+    "showRecentRuns": true,
+    "showOnboardingBanner": true,
+    "showProviderSelector": true,
+    "showApiKeyInput": true,
+    "showModelSelector": true,
+    "showProviderTools": true,
+    "showPermissionsManager": true,
+    "showSchedule": false,
+    "allowTestConnection": true,
+    "allowManualRun": true,
+    "showAuditLog": true,
+    "showAuditStats": true,
+    "showAuditFilters": true,
+    "allowExportAudit": true,
+    "allowClearAudit": true,
+    "allowArtifacts": true,
+    "showArtifactStats": true,
+    "showArtifactFilters": true,
+    "allowCopyArtifact": true,
+    "allowDownloadArtifact": true,
+    "allowDeleteArtifacts": true
+  },
+  "features": {
+    "showAgentUI": false,
+    "showProviderSelector": true,
+    "showModelSelector": true,
+    "showProviderTools": true,
+    "showPermissionsManager": true,
+    "showSchedule": false,
+    "showAuditLog": true,
+    "allowExportAudit": true,
+    "allowClearAudit": true,
+    "allowSidePanel": true,
+    "allowArtifacts": true,
+    "allowManualRun": true
+  }
+}

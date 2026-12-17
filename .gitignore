@@ -1,0 +1,10 @@
+node_modules/
+dist/
+**/dist/
+.DS_Store
+*.crx
+*.zip
+.env
+.env.local
+.pib-backup/
+.temp-pack/

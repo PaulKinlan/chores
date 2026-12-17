@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chores</title>
+    <link rel="stylesheet" href="chores-ui.css" />
+  </head>
+  <body class="popup-body">
+    <header class="app-header">
+      <div class="brand">
+        <img src="../icon-32.png" alt="Chores" class="brand-icon" />
+        <div>
+          <h1 class="brand-title">Chores</h1>
+          <div class="brand-sub" id="popup-subtitle">Recurring browser tasks</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-key-status" class="pill pill-warn" title="Configure AI provider & API key">
+          API Key
+        </button>
+        <button id="btn-open-panel" class="btn btn-soft btn-xs" title="Open full Chores workspace in Side Panel">
+          <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14 4.5v15"/></svg>
+          Workspace
+        </button>
+        <button id="btn-options" class="btn btn-xs btn-icon" title="Settings & API Keys" aria-label="Settings">
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5v2M4.9 7.9l1.7 1M17.4 15.1l1.7 1M4.9 16.1l1.7-1M17.4 8.9l1.7-1"/><circle cx="12" cy="12" r="7" stroke-dasharray="3.5 2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="nav-tabs" aria-label="Popup Views">
+      <button class="nav-tab active" data-tab="chores">My Chores</button>
+      <button class="nav-tab" data-tab="activity">Activity &amp; Undo</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- Active Undo Toast -->
+      <div id="undo-banner" class="banner banner-undo hidden">
+        <span id="undo-banner-text">Recent changes applied</span>
+        <div class="chore-actions-right">
+          <button id="btn-undo-banner" class="btn btn-primary btn-xs">Undo</button>
+          <button id="btn-dismiss-banner" class="btn btn-xs btn-icon" aria-label="Dismiss">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Run Status -->
+      <div id="running-banner" class="banner banner-running hidden">
+        <span><span class="pulse-dot"></span> <span id="running-banner-text">Running chore...</span></span>
+        <button id="btn-stop-run" class="btn btn-danger btn-xs">Stop</button>
+      </div>
+
+      <!-- Chores View -->
+      <section id="view-chores" class="chore-list">
+        <form id="quick-create-form" class="quick-create-bar">
+          <input
+            id="quick-create-input"
+            type="text"
+            placeholder="Describe, speak, or paste an image..."
+            autocomplete="off"
+          />
+          <button id="btn-quick-mic" type="button" class="btn btn-xs btn-icon" title="Speak chore into microphone" aria-label="Speak chore">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0"/><path d="M12 17.5v3M8.5 20.5h7"/></svg>
+          </button>
+          <button id="btn-quick-image" type="button" class="btn btn-xs btn-icon" title="Attach an image describing what you want" aria-label="Attach image">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.5"/><path d="M20.5 15.5 15.8 11 7 19.5"/></svg>
+          </button>
+          <input id="quick-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+          <button id="btn-quick-draft" type="submit" class="btn btn-primary btn-xs">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+            Draft
+          </button>
+        </form>
+        <div id="quick-voice-status" class="voice-status-bar hidden"></div>
+        <div id="quick-attachment-strip" class="attachment-strip compact hidden"></div>
+
+        <div id="quick-draft-preview" class="panel hidden"></div>
+        <div id="popup-chore-list" class="chore-list"></div>
+
+        <div class="toolbar-row">
+          <button id="btn-browse-gallery" class="btn btn-soft btn-xs">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+            Browse Chore Gallery
+          </button>
+          <button id="btn-open-artifacts" class="btn btn-xs">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h7.5l4.5 4.5v12.5a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5 20.5V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M14 3.5V8h4.5"/><path d="M8.5 12.5h7M8.5 16h5"/></svg>
+            Artifacts
+          </button>
+        </div>
+      </section>
+
+      <!-- Activity & Undo View -->
+      <section id="view-activity" class="chore-list hidden">
+        <div class="toolbar-row">
+          <span class="section-heading" style="margin: 0">Reversible Actions</span>
+          <button id="btn-undo-last" class="btn btn-soft btn-xs">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16"/><path d="M5 11.5h9.5a4.5 4.5 0 1 1 0 9H12"/></svg>
+            Undo Last Run
+          </button>
+        </div>
+        <div id="popup-history-list" class="chore-list"></div>
+
+        <div class="toolbar-row" style="margin-top: 6px">
+          <span class="section-heading" style="margin: 0">Recent Chore Runs</span>
+          <button id="btn-view-all-history" class="btn btn-xs">Full Log</button>
+        </div>
+        <div id="popup-runs-list" class="chore-list"></div>
+      </section>
+    </main>
+
+    <div id="status-toast" class="status-toast hidden"></div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
