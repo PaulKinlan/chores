@@ -92,6 +92,14 @@ export interface Chore {
   consecutiveErrors?: number;
   /** Human-readable reason set when guardrails auto-pause a failing chore. */
   autoPausedReason?: string;
+  /** Timestamp when a previously enabled chore was paused (cleared on re-enable). */
+  pausedAt?: number;
+  /** Optional wall-clock timestamp when a snoozed chore will automatically re-enable. */
+  resumeAt?: number;
+  /** Timestamp when a proactive "schedule paused" reminder notification was sent. */
+  pauseReminderSentAt?: number;
+  /** Timestamp when the user dismissed the paused-schedule reminder for this pause session. */
+  pauseReminderDismissedAt?: number;
 }
 
 export interface ChoreDraft {
@@ -402,6 +410,22 @@ export function normalizeChore(
     runCount: typeof input.runCount === 'number' && input.runCount >= 0 ? input.runCount : 0,
     ...(consecutiveErrors !== undefined ? { consecutiveErrors } : {}),
     ...(autoPausedReason ? { autoPausedReason } : {}),
+    ...(typeof input.pausedAt === 'number' && Number.isFinite(input.pausedAt) && !input.enabled
+      ? { pausedAt: input.pausedAt }
+      : {}),
+    ...(typeof input.resumeAt === 'number' && Number.isFinite(input.resumeAt) && !input.enabled
+      ? { resumeAt: input.resumeAt }
+      : {}),
+    ...(typeof input.pauseReminderSentAt === 'number' &&
+    Number.isFinite(input.pauseReminderSentAt) &&
+    !input.enabled
+      ? { pauseReminderSentAt: input.pauseReminderSentAt }
+      : {}),
+    ...(typeof input.pauseReminderDismissedAt === 'number' &&
+    Number.isFinite(input.pauseReminderDismissedAt) &&
+    !input.enabled
+      ? { pauseReminderDismissedAt: input.pauseReminderDismissedAt }
+      : {}),
   };
 }
 
@@ -621,6 +645,7 @@ export async function saveChore(choreInput: Partial<Chore> & { name: string }): 
     if (idx >= 0) {
       const prev = updatedList[idx];
       const reEnabled = !prev.enabled && normalized.enabled;
+      const justPaused = prev.enabled && !normalized.enabled;
       const merged: Chore = {
         ...prev,
         ...normalized,
@@ -630,6 +655,14 @@ export async function saveChore(choreInput: Partial<Chore> & { name: string }): 
       if (reEnabled) {
         merged.consecutiveErrors = 0;
         delete merged.autoPausedReason;
+        delete merged.pausedAt;
+        delete merged.resumeAt;
+        delete merged.pauseReminderSentAt;
+        delete merged.pauseReminderDismissedAt;
+      } else if (justPaused && !merged.pausedAt) {
+        merged.pausedAt = now;
+        delete merged.pauseReminderSentAt;
+        delete merged.pauseReminderDismissedAt;
       }
       updatedList[idx] = merged;
     } else {
@@ -651,20 +684,66 @@ export async function deleteChore(choreId: string): Promise<boolean> {
   });
 }
 
-export async function setChoreEnabled(choreId: string, enabled: boolean): Promise<Chore | null> {
+export async function setChoreEnabled(
+  choreId: string,
+  enabled: boolean,
+  options?: { resumeAt?: number | null },
+): Promise<Chore | null> {
   return await withKeyLock(CHORES_LOCK, async () => {
     const existing = await listChores();
     const idx = existing.findIndex((c) => c.id === choreId);
     if (idx < 0) return null;
+    const prev = existing[idx];
+    const now = Date.now();
     const next: Chore = {
-      ...existing[idx],
+      ...prev,
       enabled,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     if (enabled) {
       next.consecutiveErrors = 0;
       delete next.autoPausedReason;
+      delete next.pausedAt;
+      delete next.resumeAt;
+      delete next.pauseReminderSentAt;
+      delete next.pauseReminderDismissedAt;
+    } else {
+      next.pausedAt = prev.enabled ? now : (prev.pausedAt ?? now);
+      if (
+        typeof options?.resumeAt === 'number' &&
+        Number.isFinite(options.resumeAt) &&
+        options.resumeAt > now
+      ) {
+        next.resumeAt = Math.round(options.resumeAt);
+      } else if (options?.resumeAt === null) {
+        delete next.resumeAt;
+      }
+      if (prev.enabled) {
+        delete next.pauseReminderSentAt;
+        delete next.pauseReminderDismissedAt;
+      }
     }
+    existing[idx] = next;
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return existing[idx];
+  });
+}
+
+export async function markChorePauseReminderState(
+  choreId: string,
+  patch: { sentAt?: number; dismissedAt?: number },
+): Promise<Chore | null> {
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    if (prev.enabled) return prev;
+    const next: Chore = {
+      ...prev,
+      ...(typeof patch.sentAt === 'number' ? { pauseReminderSentAt: patch.sentAt } : {}),
+      ...(typeof patch.dismissedAt === 'number' ? { pauseReminderDismissedAt: patch.dismissedAt } : {}),
+    };
     existing[idx] = next;
     await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
     return existing[idx];

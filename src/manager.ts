@@ -24,7 +24,12 @@ import {
   type ChoreShortcutSlot,
 } from './chores';
 import { CHORE_GALLERY } from './chore-gallery';
-import { formatScheduleSummary, parseChoreAlarmName } from './chore-scheduler';
+import {
+  formatScheduleSummary,
+  getPausedScheduleNotices,
+  parseChoreAlarmName,
+  type PausedScheduleNotice,
+} from './chore-scheduler';
 import {
   formatNextRunLabel,
   normalizeDryRunActions,
@@ -86,6 +91,7 @@ let permStatusById = new Map<string, ChorePermissionStatus>();
 let nextRunById = new Map<string, number>();
 let dryRunPreviewById = new Map<string, DryRunPreviewState>();
 let activeUndoStack: ActiveUndoToast[] = [];
+let pausedNotices: PausedScheduleNotice[] = [];
 let grantedPermsSet = new Set<string>();
 let grantedOriginsSet = new Set<string>();
 let activeTab: WorkspaceTab = 'my-chores';
@@ -94,6 +100,12 @@ let searchQuery = '';
 let editingChoreId: string | null = null;
 let editingTemplateId: string | undefined = undefined;
 let selectedEditorIcon: ChoreIconId = 'sparkles';
+let pendingEditorFeedbackMeta: {
+  previousRoutine?: Chore['routine'];
+  routineSource?: 'user';
+} | null = null;
+let editorFeedbackImages: ChoreImageAttachment[] = [];
+let editorFeedbackVoice: VoiceDictationController | null = null;
 let latestDraft: { draft: ChoreDraft; permissionReasons: Record<string, string[]> } | null = null;
 let draftImages: ChoreImageAttachment[] = [];
 let voiceController: VoiceDictationController | null = null;
@@ -247,6 +259,40 @@ async function refreshRunningStatus(): Promise<void> {
   }
 }
 
+function computeTomorrowMorningMs(now = Date.now()): number {
+  const d = new Date(now);
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 0, 0, 0);
+  return d.getTime();
+}
+
+function formatResumeLabel(resumeAt?: number): string | null {
+  if (!resumeAt || resumeAt <= Date.now()) return null;
+  const label = formatNextRunLabel(resumeAt);
+  return label ? label.replace(/^Next\s+/i, 'Resumes ') : null;
+}
+
+function renderPausedBanner(): void {
+  pausedNotices = getPausedScheduleNotices(chores);
+  const banner = $('mgr-paused-banner');
+  const countBadge = $('mgr-paused-count');
+  const top = pausedNotices[0];
+  if (!top) {
+    banner.classList.add('hidden');
+    countBadge.classList.add('hidden');
+    return;
+  }
+  $('mgr-paused-text').textContent = top.message;
+  if (pausedNotices.length > 1) {
+    countBadge.textContent = `+${pausedNotices.length - 1} more`;
+    countBadge.classList.remove('hidden');
+  } else {
+    countBadge.textContent = '';
+    countBadge.classList.add('hidden');
+  }
+  banner.classList.remove('hidden');
+}
+
 async function loadChores(): Promise<void> {
   await Promise.all([refreshGrantedPermissions(), refreshChoreAlarms()]);
   const res = await sendBg<{ ok: boolean; chores?: Chore[] }>({ type: 'list-chores' });
@@ -257,6 +303,7 @@ async function loadChores(): Promise<void> {
   }
   const activeCount = chores.filter((c) => c.enabled).length;
   $('mgr-subtitle').textContent = `${activeCount} active · ${chores.length} configured chores`;
+  renderPausedBanner();
   renderMyChores();
   renderGallery();
 }
@@ -310,6 +357,7 @@ function renderMyChores(): void {
         chore.enabled && chore.schedule.kind !== 'manual'
           ? formatNextRunLabel(nextRunById.get(chore.id))
           : null;
+      const resumeLabel = !chore.enabled ? formatResumeLabel(chore.resumeAt) : null;
       const isRoutine = Boolean(chore.routine?.enabled && chore.routine.code?.trim());
       const isHybrid = isRoutine && chore.routine?.fallbackToAgent !== false;
       const modePillHtml = isRoutine
@@ -325,6 +373,21 @@ function renderMyChores(): void {
 
       const autoPauseBannerHtml = autoPausedReason
         ? `<div class="chore-autopause-banner" role="status">${renderChoreIconSvg('shield', 13)}<div><strong>Auto-paused:</strong> ${escapeHtml(autoPausedReason)}</div></div>`
+        : '';
+
+      const showSnoozeStrip =
+        !chore.enabled &&
+        !autoPausedReason &&
+        chore.schedule.kind !== 'manual' &&
+        Boolean(chore.pausedAt) &&
+        !resumeLabel;
+      const snoozeStripHtml = showSnoozeStrip
+        ? `<div class="snooze-strip">
+            <span class="field-hint">Paused — don't forget to re-enable. Auto-resume in:</span>
+            <button type="button" class="btn btn-xs mgr-snooze-preset" data-id="${escapeHtml(chore.id)}" data-mode="1h">1h</button>
+            <button type="button" class="btn btn-xs mgr-snooze-preset" data-id="${escapeHtml(chore.id)}" data-mode="4h">4h</button>
+            <button type="button" class="btn btn-xs mgr-snooze-preset" data-id="${escapeHtml(chore.id)}" data-mode="tomorrow">Tomorrow 9:00</button>
+          </div>`
         : '';
 
       let statusHtml = '';
@@ -353,6 +416,7 @@ function renderMyChores(): void {
           <div class="chore-meta">
             <span class="pill">${escapeHtml(sched)}</span>
             ${nextRunLabel ? `<span class="pill pill-next">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(nextRunLabel)}</span>` : ''}
+            ${resumeLabel ? `<span class="pill pill-warn">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(resumeLabel)}</span>` : ''}
             ${modePillHtml}
             ${autoPausedReason ? `<span class="pill pill-danger">Auto-paused</span>` : ''}
             ${chore.routine?.enabled && chore.routine?.runOnBoot ? '<span class="pill">Re-runs on boot</span>' : ''}
@@ -366,6 +430,7 @@ function renderMyChores(): void {
             }
           </div>
           ${autoPauseBannerHtml}
+          ${snoozeStripHtml}
           ${statusHtml}
           <div class="chore-actions">
             <div class="chore-actions-left">
@@ -378,6 +443,7 @@ function renderMyChores(): void {
               <button class="btn btn-xs mgr-undo-chore" data-id="${escapeHtml(chore.id)}" title="Undo the last run of this chore">${renderUiIcon('undo', 12)} Undo</button>
             </div>
             <div class="chore-actions-right">
+              <button class="btn btn-soft btn-xs mgr-feedback" data-id="${escapeHtml(chore.id)}" title="Type or speak feedback to adjust this chore">${renderUiIcon('mic', 12)} Feedback</button>
               <button class="btn btn-xs mgr-edit" data-id="${escapeHtml(chore.id)}">Edit</button>
               <button class="btn btn-xs mgr-dup" data-id="${escapeHtml(chore.id)}">Duplicate</button>
               <button class="btn btn-danger btn-xs mgr-del" data-id="${escapeHtml(chore.id)}">Delete</button>
@@ -449,6 +515,33 @@ function renderMyChores(): void {
       });
       showToast(res?.message || (res?.ok ? 'Reverted!' : 'Nothing to undo'));
       await refreshUndoBanner();
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.mgr-snooze-preset').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id!;
+      const mode = btn.dataset.mode;
+      const resumeAt =
+        mode === '1h'
+          ? Date.now() + 60 * 60_000
+          : mode === '4h'
+            ? Date.now() + 4 * 60 * 60_000
+            : computeTomorrowMorningMs();
+      await sendBg({ type: 'snooze-chore', choreId: id, resumeAt });
+      showToast(
+        mode === 'tomorrow'
+          ? 'Will auto-resume tomorrow at 09:00'
+          : `Will auto-resume in ${mode}`,
+      );
+      await loadChores();
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.mgr-feedback').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const chore = chores.find((c) => c.id === btn.dataset.id);
+      if (chore) openEditor(chore, { focusFeedback: true });
     });
   });
 
@@ -1206,12 +1299,86 @@ function updateRollbackButtonVisibility(chore?: Chore): void {
   rollbackBtn.classList.toggle('hidden', !hasPrevious);
 }
 
-function openEditor(chore?: Chore): void {
-  const dialog = $('chore-editor-dialog') as HTMLDialogElement;
-  editingChoreId = chore?.id ? chore.id : null;
-  editingTemplateId = chore?.templateId;
+function renderEditorFeedbackImages(): void {
+  const strip = $('ed-feedback-attachments');
+  if (editorFeedbackImages.length === 0) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  strip.classList.remove('hidden');
+  strip.innerHTML = editorFeedbackImages
+    .map(
+      (img) => `
+      <div class="attachment-card">
+        <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" class="attachment-thumb" />
+        <div class="attachment-meta">
+          <div class="attachment-name" title="${escapeHtml(img.name)}">${escapeHtml(img.name)}</div>
+          <div class="attachment-size">${formatBytesCompact(img.sizeBytes)}</div>
+        </div>
+        <button type="button" class="attachment-remove" data-fb-img-id="${escapeHtml(img.id)}" aria-label="Remove image">
+          ${renderUiIcon('close', 12)}
+        </button>
+      </div>`,
+    )
+    .join('');
 
-  $('editor-title').textContent = chore ? `Edit "${chore.name}"` : 'New Custom Chore';
+  strip.querySelectorAll<HTMLButtonElement>('.attachment-remove').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.fbImgId;
+      editorFeedbackImages = editorFeedbackImages.filter((item) => item.id !== id);
+      renderEditorFeedbackImages();
+    });
+  });
+}
+
+async function addEditorFeedbackFiles(files: FileList | File[]): Promise<void> {
+  for (const file of Array.from(files)) {
+    if (editorFeedbackImages.length >= MAX_CHORE_IMAGES) {
+      showToast(`Up to ${MAX_CHORE_IMAGES} images can be attached.`);
+      break;
+    }
+    try {
+      editorFeedbackImages.push(await prepareImageAttachment(file));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+  renderEditorFeedbackImages();
+}
+
+function updateEditorFeedbackVoiceStatus(opts: {
+  visible: boolean;
+  isError?: boolean;
+  text?: string;
+  showOpenTabAction?: boolean;
+}): void {
+  const bar = $('ed-feedback-voice-status');
+  if (!opts.visible) {
+    bar.classList.add('hidden');
+    bar.classList.remove('voice-error');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.classList.toggle('voice-error', Boolean(opts.isError));
+  bar.innerHTML = `
+    <span class="voice-status-text">
+      ${opts.isError ? '' : '<span class="pulse-dot"></span>'}
+      <span>${escapeHtml(opts.text || '')}</span>
+    </span>
+    ${
+      opts.showOpenTabAction
+        ? `<button type="button" id="btn-ed-fb-mic-tab" class="btn btn-xs">Open in Tab to Allow Mic</button>`
+        : ''
+    }`;
+  document.getElementById('btn-ed-fb-mic-tab')?.addEventListener('click', async () => {
+    const hash = editingChoreId ? `#feedback:${editingChoreId}` : '';
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`dist/sidepanel.html${hash}`) });
+  });
+}
+
+function populateEditorFields(chore?: Chore): void {
   renderEditorIconPicker(normalizeChoreIcon(chore?.icon));
   ($('ed-name') as HTMLInputElement).value = chore?.name || '';
   ($('ed-category') as HTMLSelectElement).value = chore?.category || 'custom';
@@ -1244,6 +1411,26 @@ function openEditor(chore?: Chore): void {
   ($('ed-routine-boot') as HTMLInputElement).checked = Boolean(chore?.routine?.runOnBoot);
   ($('ed-routine-code') as HTMLTextAreaElement).value = chore?.routine?.code || '';
   updateRollbackButtonVisibility(chore);
+  updateScheduleFieldVisibility();
+}
+
+function openEditor(chore?: Chore, options?: { focusFeedback?: boolean }): void {
+  const dialog = $('chore-editor-dialog') as HTMLDialogElement;
+  editingChoreId = chore?.id ? chore.id : null;
+  editingTemplateId = chore?.templateId;
+  pendingEditorFeedbackMeta = null;
+  editorFeedbackImages = [];
+  editorFeedbackVoice?.stop();
+  renderEditorFeedbackImages();
+  updateEditorFeedbackVoiceStatus({ visible: false });
+  ($('ed-feedback-input') as HTMLTextAreaElement).value = '';
+  const fbSummary = $('ed-feedback-summary');
+  fbSummary.classList.add('hidden');
+  fbSummary.textContent = '';
+  $('ed-feedback-panel').classList.toggle('hidden', !editingChoreId);
+
+  $('editor-title').textContent = chore ? `Edit "${chore.name}"` : 'New Custom Chore';
+  populateEditorFields(chore);
 
   const resetTplBtn = $('btn-ed-reset-template');
   const hasGalleryTemplate = Boolean(
@@ -1257,8 +1444,10 @@ function openEditor(chore?: Chore): void {
   dryOut.classList.add('hidden');
   dryOut.innerHTML = '';
 
-  updateScheduleFieldVisibility();
   dialog.showModal();
+  if (options?.focusFeedback && editingChoreId) {
+    ($('ed-feedback-input') as HTMLTextAreaElement).focus();
+  }
 }
 
 function collectEditorChore(): Partial<Chore> & { name: string } {
@@ -1318,10 +1507,17 @@ function collectEditorChore(): Partial<Chore> & { name: string } {
           code: routineCode,
           fallbackToAgent: routineFallback,
           runOnBoot: routineRunOnBoot,
-          source: existing?.routine?.source ?? 'user',
+          source:
+            pendingEditorFeedbackMeta?.routineSource ??
+            (existing && routineCode !== (existing.routine?.code ?? '').trim()
+              ? 'user'
+              : existing?.routine?.source ?? 'user'),
           updatedAt: Date.now(),
         }
       : undefined,
+    ...(pendingEditorFeedbackMeta?.previousRoutine
+      ? { previousRoutine: pendingEditorFeedbackMeta.previousRoutine }
+      : {}),
   };
 }
 
@@ -1359,6 +1555,10 @@ async function consumeNavigationHint(): Promise<void> {
     const id = nav.slice(5);
     const target = chores.find((c) => c.id === id);
     if (target) openEditor(target);
+  } else if (nav.startsWith('feedback:')) {
+    const id = nav.slice(9);
+    const target = chores.find((c) => c.id === id);
+    if (target) openEditor(target, { focusFeedback: true });
   }
 }
 
@@ -1400,6 +1600,45 @@ async function init(): Promise<void> {
   $('mgr-btn-stop').addEventListener('click', async () => {
     await sendBg({ type: 'stop-run' });
     showToast('Stopping active run...');
+  });
+
+  // Paused Schedule Reminder Banner actions
+  $('mgr-btn-paused-enable').addEventListener('click', async () => {
+    const top = pausedNotices[0];
+    if (!top) return;
+    const chore = chores.find((c) => c.id === top.choreId);
+    if (!chore) return;
+    const cached = permStatusById.get(chore.id);
+    if (!cached || !cached.ready) {
+      const req = await requestChorePermissions(chore, {
+        precomputedStatus: cached,
+        pendingAction: { kind: 'enable-chore', choreId: chore.id },
+      });
+      if (!req.granted) {
+        showToast('Permissions were not granted — chore stays paused.');
+        return;
+      }
+    }
+    await sendBg({ type: 'toggle-chore', choreId: chore.id, enabled: true });
+    showToast(`Turned "${chore.name}" back on!`);
+    await loadChores();
+  });
+  $('mgr-btn-paused-snooze').addEventListener('click', async () => {
+    const top = pausedNotices[0];
+    if (!top) return;
+    await sendBg({
+      type: 'snooze-chore',
+      choreId: top.choreId,
+      resumeAt: Date.now() + 2 * 60 * 60_000,
+    });
+    showToast(`"${top.choreName}" will auto-resume in 2 hours.`);
+    await loadChores();
+  });
+  $('mgr-btn-paused-dismiss').addEventListener('click', async () => {
+    const top = pausedNotices[0];
+    if (!top) return;
+    await sendBg({ type: 'dismiss-pause-reminder', choreId: top.choreId });
+    await loadChores();
   });
 
   // Search & Export/Import
@@ -1693,8 +1932,150 @@ async function init(): Promise<void> {
 
   // Editor modal events
   const dialog = $('chore-editor-dialog') as HTMLDialogElement;
-  $('btn-close-editor').addEventListener('click', () => dialog.close());
-  $('btn-ed-cancel').addEventListener('click', () => dialog.close());
+  $('btn-close-editor').addEventListener('click', () => {
+    editorFeedbackVoice?.stop();
+    dialog.close();
+  });
+  $('btn-ed-cancel').addEventListener('click', () => {
+    editorFeedbackVoice?.stop();
+    dialog.close();
+  });
+
+  // Editor Feedback (Voice / Image / AI Refine)
+  const edFbMicBtn = $('btn-ed-feedback-mic') as HTMLButtonElement;
+  if (!isVoiceDictationSupported()) {
+    edFbMicBtn.disabled = true;
+    edFbMicBtn.title = 'Voice dictation is not available in this browser';
+  } else {
+    editorFeedbackVoice = new VoiceDictationController({
+      onStateChange: (listening) => {
+        edFbMicBtn.classList.toggle('btn-recording', listening);
+        edFbMicBtn.innerHTML = listening
+          ? `${renderUiIcon('mic-stop', 13)} Stop`
+          : `${renderUiIcon('mic', 13)} Speak`;
+        if (listening) {
+          updateEditorFeedbackVoiceStatus({
+            visible: true,
+            text: 'Listening... describe how to adjust this chore',
+          });
+        } else if (!$('ed-feedback-voice-status').classList.contains('voice-error')) {
+          updateEditorFeedbackVoiceStatus({ visible: false });
+        }
+      },
+      onTranscript: (finalChunk, interimText) => {
+        const textarea = $('ed-feedback-input') as HTMLTextAreaElement;
+        if (finalChunk.trim()) {
+          const existing = textarea.value;
+          const spacer = existing.length > 0 && !/\s$/.test(existing) ? ' ' : '';
+          textarea.value = `${existing}${spacer}${finalChunk.trim()}`;
+        }
+        updateEditorFeedbackVoiceStatus({
+          visible: true,
+          text: interimText.trim()
+            ? `Listening: "${interimText.trim()}"`
+            : 'Listening... describe how to adjust this chore',
+        });
+      },
+      onError: (msg, code) => {
+        updateEditorFeedbackVoiceStatus({
+          visible: true,
+          isError: true,
+          text: msg,
+          showOpenTabAction: code === 'not-allowed' || code === 'service-not-allowed',
+        });
+      },
+    });
+    edFbMicBtn.addEventListener('click', () => {
+      updateEditorFeedbackVoiceStatus({ visible: false });
+      editorFeedbackVoice?.toggle();
+    });
+  }
+
+  $('btn-ed-feedback-image').addEventListener('click', () => {
+    ($('ed-feedback-image-file') as HTMLInputElement).click();
+  });
+  $('ed-feedback-image-file').addEventListener('change', async (ev) => {
+    const input = ev.target as HTMLInputElement;
+    if (input.files && input.files.length > 0) {
+      await addEditorFeedbackFiles(input.files);
+    }
+    input.value = '';
+  });
+  const edFbBox = $('ed-feedback-box');
+  $('ed-feedback-input').addEventListener('paste', async (ev) => {
+    const files = extractImageFilesFromClipboard((ev as ClipboardEvent).clipboardData);
+    if (files.length > 0) {
+      ev.preventDefault();
+      await addEditorFeedbackFiles(files);
+    }
+  });
+  edFbBox.addEventListener('dragover', (ev) => {
+    ev.preventDefault();
+    edFbBox.classList.add('drag-over');
+  });
+  edFbBox.addEventListener('dragleave', () => {
+    edFbBox.classList.remove('drag-over');
+  });
+  edFbBox.addEventListener('drop', async (ev) => {
+    ev.preventDefault();
+    edFbBox.classList.remove('drag-over');
+    const files = (ev as DragEvent).dataTransfer?.files;
+    if (files && files.length > 0) {
+      await addEditorFeedbackFiles(files);
+    }
+  });
+
+  $('btn-ed-apply-feedback').addEventListener('click', async () => {
+    if (!editingChoreId) return;
+    editorFeedbackVoice?.stop();
+    const feedback = ($('ed-feedback-input') as HTMLTextAreaElement).value.trim();
+    if (!feedback && editorFeedbackImages.length === 0) {
+      showToast('Type or speak feedback, or attach a screenshot first.');
+      return;
+    }
+    const btn = $('btn-ed-apply-feedback') as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Applying...';
+    try {
+      const res = await sendBg<{
+        ok: boolean;
+        updatedChore?: Chore;
+        changeSummary?: string;
+        routineUpdated?: boolean;
+        error?: string;
+      }>({
+        type: 'refine-chore',
+        choreId: editingChoreId,
+        feedback,
+        attachments: editorFeedbackImages.map((img) => ({
+          name: img.name,
+          mimeType: img.mimeType,
+          dataUrl: img.dataUrl,
+        })),
+      });
+      if (!res?.ok || !res.updatedChore) {
+        throw new Error(res?.error || 'Could not apply feedback');
+      }
+      pendingEditorFeedbackMeta = {
+        previousRoutine: res.updatedChore.previousRoutine,
+        routineSource: res.routineUpdated ? 'user' : undefined,
+      };
+      populateEditorFields(res.updatedChore);
+      ($('ed-feedback-input') as HTMLTextAreaElement).value = '';
+      editorFeedbackImages = [];
+      renderEditorFeedbackImages();
+      updateEditorFeedbackVoiceStatus({ visible: false });
+      const summaryEl = $('ed-feedback-summary');
+      summaryEl.innerHTML = `<strong>Updated preview:</strong> ${escapeHtml(res.changeSummary || 'Applied feedback.')}<div class="field-hint" style="margin-top:4px">Review the updated instructions${res.routineUpdated ? ' and 0-token local script' : ''} below, then click Save Chore (or Test Dry Run).</div>`;
+      summaryEl.classList.remove('hidden');
+      showToast('Feedback applied to editor — click Save Chore to keep.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `${renderUiIcon('sparkles', 12)} Apply Feedback with AI`;
+    }
+  });
   $('ed-sched-kind').addEventListener('change', updateScheduleFieldVisibility);
   $('ed-weekdays')
     .querySelectorAll<HTMLButtonElement>('.weekday-pill')
@@ -1878,6 +2259,7 @@ async function init(): Promise<void> {
   }, 30_000);
   window.addEventListener('pagehide', () => {
     voiceController?.stop();
+    editorFeedbackVoice?.stop();
     window.clearInterval(statusInterval);
     window.clearInterval(alarmInterval);
   });

@@ -64,6 +64,21 @@
         <button id="mgr-btn-stop" class="btn btn-danger btn-xs">Stop</button>
       </div>
 
+      <!-- Proactive Paused Schedule Reminder Banner -->
+      <div id="mgr-paused-banner" class="banner banner-warn hidden" role="status">
+        <div class="undo-banner-info">
+          <span id="mgr-paused-text">A scheduled chore is turned off.</span>
+          <span id="mgr-paused-count" class="pill pill-warn hidden"></span>
+        </div>
+        <div class="chore-actions-right">
+          <button id="mgr-btn-paused-enable" class="btn btn-primary btn-xs">Turn Back On</button>
+          <button id="mgr-btn-paused-snooze" class="btn btn-xs">Resume in 2h</button>
+          <button id="mgr-btn-paused-dismiss" class="btn btn-xs btn-icon" aria-label="Keep paused">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+          </button>
+        </div>
+      </div>
+
       <!-- TAB 1: MY CHORES -->
       <section id="tab-my-chores" class="chore-list">
         <div class="toolbar-row">
@@ -238,6 +253,47 @@
         </div>
 
         <div class="dialog-body">
+          <!-- Give Feedback (Type, Speak, or Attach Image) for existing chores -->
+          <div id="ed-feedback-panel" class="panel feedback-panel hidden" style="padding: 12px">
+            <div class="toolbar-row">
+              <div>
+                <div class="section-heading inline-heading" style="margin: 0">
+                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0"/><path d="M12 17.5v3M8.5 20.5h7"/></svg>
+                  Refine with Feedback (Type, Speak, or Screenshot)
+                </div>
+                <div class="field-hint">Tell AI how to adjust this chore — it updates both the instructions and any 0-token local script.</div>
+              </div>
+            </div>
+            <div id="ed-feedback-box" class="composer-box">
+              <textarea
+                id="ed-feedback-input"
+                class="textarea"
+                style="min-height: 64px"
+                placeholder="e.g. Don't group jetski tabs ever, or only run on weekdays after 6pm."
+              ></textarea>
+              <div id="ed-feedback-attachments" class="attachment-strip hidden"></div>
+              <div class="composer-toolbar">
+                <div class="composer-toolbar-left">
+                  <button type="button" id="btn-ed-feedback-mic" class="btn btn-xs" title="Dictate feedback using your microphone">
+                    <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0"/><path d="M12 17.5v3M8.5 20.5h7"/></svg>
+                    Speak
+                  </button>
+                  <button type="button" id="btn-ed-feedback-image" class="btn btn-xs" title="Attach a screenshot showing what to change">
+                    <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.5"/><path d="M20.5 15.5 15.8 11 7 19.5"/></svg>
+                    Attach Image
+                  </button>
+                  <input id="ed-feedback-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+                </div>
+                <button type="button" id="btn-ed-apply-feedback" class="btn btn-primary btn-xs">
+                  <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+                  Apply Feedback with AI
+                </button>
+              </div>
+            </div>
+            <div id="ed-feedback-voice-status" class="voice-status-bar hidden"></div>
+            <div id="ed-feedback-summary" class="chore-last-run status-dryrun hidden"></div>
+          </div>
+
           <div class="row-2">
             <div class="field">
               <label for="ed-name">Chore Name</label>

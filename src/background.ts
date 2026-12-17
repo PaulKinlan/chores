@@ -113,6 +113,7 @@ import {
   saveChore,
   deleteChore,
   setChoreEnabled,
+  markChorePauseReminderState,
   recordChoreRunResult,
   rollbackChoreRoutine,
   getChorePermissionStatus,
@@ -126,6 +127,10 @@ import {
 import {
   choreAlarmName,
   parseChoreAlarmName,
+  parseChoreResumeAlarmName,
+  parseChorePausedReminderAlarmName,
+  formatPausedDuration,
+  formatScheduleSummary,
   syncChoreAlarm,
   syncAllChoreAlarms,
   shouldSkipChoreIntervalAlarm,
@@ -140,7 +145,11 @@ import {
   shouldDedupeQueuedRun,
   evaluateConsecutiveFailure,
 } from './chore-guardrails';
-import { draftChoreFromDescription, compileChoreToRoutine } from './chore-ai';
+import {
+  draftChoreFromDescription,
+  compileChoreToRoutine,
+  refineChoreWithFeedback,
+} from './chore-ai';
 import { CHORE_GALLERY } from './chore-gallery';
 import { assembleDebugBundle } from './debug-bundle';
 
@@ -157,15 +166,11 @@ interface QueuedChoreRun {
 const runQueue: QueuedChoreRun[] = [];
 let isProcessingRunQueue = false;
 
-// Validate agent-authored routines inside the MV3 sandbox against a dry-run scoped toolset
-// before `chore_save_routine` persists them onto a chore.
-setRoutineSandboxValidator(async ({ choreId, code }) => {
-  const targetChore = await getChore(choreId);
-  if (!targetChore) {
-    return { ok: false, error: `Chore '${choreId}' not found.` };
-  }
-  const dryRunTools = await buildCodeModeToolSet(targetChore.prompt, {
-    allowedPermissions: targetChore.permissions,
+// Validate agent-authored or AI-refined routines inside the MV3 sandbox against a
+// dry-run scoped toolset before persisting them onto a chore.
+async function validateRoutineInSandbox(chore: Chore, code: string): Promise<{ ok: boolean; error?: string }> {
+  const dryRunTools = await buildCodeModeToolSet(chore.prompt, {
+    allowedPermissions: chore.permissions,
     dryRun: true,
   });
   const prevBridgeDryRun = getChromeBridgeDryRun();
@@ -174,11 +179,11 @@ setRoutineSandboxValidator(async ({ choreId, code }) => {
     const outcome = await executeCodeMode({
       code,
       input: {
-        choreId: targetChore.id,
-        choreName: targetChore.name,
+        choreId: chore.id,
+        choreName: chore.name,
         trigger: 'manual',
         dryRun: true,
-        settings: targetChore.settings ?? {},
+        settings: chore.settings ?? {},
         event: null,
         now: Date.now(),
       },
@@ -201,6 +206,14 @@ setRoutineSandboxValidator(async ({ choreId, code }) => {
   } finally {
     setChromeBridgeDryRun(prevBridgeDryRun);
   }
+}
+
+setRoutineSandboxValidator(async ({ choreId, code }) => {
+  const targetChore = await getChore(choreId);
+  if (!targetChore) {
+    return { ok: false, error: `Chore '${choreId}' not found.` };
+  }
+  return await validateRoutineInSandbox(targetChore, code);
 });
 
 async function syncAllSchedules(forceReset = false): Promise<void> {
@@ -269,6 +282,99 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
+  // 1. Timed auto-resume alarm (`chore-resume:<id>`)
+  const resumeChoreId = parseChoreResumeAlarmName(alarm.name);
+  if (resumeChoreId) {
+    const chore = await getChore(resumeChoreId);
+    if (!chore || chore.enabled) {
+      await chrome.alarms.clear(alarm.name);
+      return;
+    }
+    const permSt = await getChorePermissionStatus(chore);
+    if (!permSt.ready) {
+      log(`Skipped auto-resume for '${chore.name}' — missing permissions.`);
+      return;
+    }
+    const resumed = await setChoreEnabled(chore.id, true);
+    if (resumed) {
+      await syncChoreAlarm(resumed, true);
+      startEvents(handleDispatchedEvent, fastPathEventRunner).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'chores-updated', choreId: resumed.id }).catch(() => {});
+      log(`Auto-resumed snoozed chore '${resumed.name}'.`);
+      try {
+        if (chrome.notifications?.create) {
+          await chrome.notifications.create(`chore-resumed-${resumed.id}-${Date.now()}`, {
+            type: 'basic',
+            iconUrl: chrome.runtime.getURL('icon-128.png'),
+            title: `Chore resumed: ${resumed.name}`,
+            message: `Your snooze ended, so "${resumed.name}" is back on its schedule (${formatScheduleSummary(resumed.schedule, resumed.eventTriggers)}).`,
+          });
+        }
+      } catch {
+        // ignore notification errors
+      }
+    }
+    return;
+  }
+
+  // 2. Proactive missed-schedule reminder (`chore-paused-reminder:<id>`)
+  const reminderChoreId = parseChorePausedReminderAlarmName(alarm.name);
+  if (reminderChoreId) {
+    const chore = await getChore(reminderChoreId);
+    if (
+      !chore ||
+      chore.enabled ||
+      chore.schedule.kind === 'manual' ||
+      chore.autoPausedReason ||
+      !chore.pausedAt ||
+      (chore.resumeAt && chore.resumeAt > Date.now()) ||
+      (chore.pauseReminderSentAt && chore.pauseReminderSentAt >= chore.pausedAt) ||
+      (chore.pauseReminderDismissedAt && chore.pauseReminderDismissedAt >= chore.pausedAt)
+    ) {
+      await chrome.alarms.clear(alarm.name);
+      return;
+    }
+
+    const now = Date.now();
+    await markChorePauseReminderState(chore.id, { sentAt: now });
+    const ago = formatPausedDuration(chore.pausedAt, now);
+    const schedLabel = formatScheduleSummary(chore.schedule, chore.eventTriggers);
+    const msg = `Your schedule for "${chore.name}" (${schedLabel}) is turned off (paused ${ago}), so the task couldn't run.`;
+
+    await writeAudit({
+      runId: newRunId(),
+      startedAt: now,
+      finishedAt: now,
+      trigger: 'alarm',
+      status: 'skipped',
+      provider: 'schedule-paused',
+      model: 'none',
+      summary: msg,
+      toolCalls: [],
+      tokens: { input: 0, output: 0, estimatedCost: 0 },
+      choreId: chore.id,
+      choreName: chore.name,
+      choreIcon: chore.icon,
+    });
+    chrome.runtime.sendMessage({ type: 'chores-updated', choreId: chore.id }).catch(() => {});
+
+    try {
+      if (chrome.notifications?.create) {
+        await chrome.notifications.create(`paused-reminder:${chore.id}`, {
+          type: 'basic',
+          iconUrl: chrome.runtime.getURL('icon-128.png'),
+          title: `Schedule paused: ${chore.name}`,
+          message: msg,
+          buttons: [{ title: 'Turn Back On' }, { title: 'Keep Paused' }],
+        });
+      }
+    } catch {
+      // ignore notification errors
+    }
+    return;
+  }
+
+  // 3. Regular scheduled chore run (`chore:<id>`)
   const choreId = parseChoreAlarmName(alarm.name);
   if (!choreId) return;
 
@@ -385,6 +491,44 @@ chrome.notifications?.onClicked?.addListener((notificationId) => {
     chrome.tabs.create({
       url: chrome.runtime.getURL(`dist/artifacts.html?id=${artifactId}`),
     });
+  } else if (notificationId.startsWith('paused-reminder:')) {
+    chrome.notifications?.clear?.(notificationId).catch?.(() => {});
+    chrome.tabs.create({
+      url: chrome.runtime.getURL('dist/sidepanel.html'),
+    });
+  }
+});
+
+chrome.notifications?.onButtonClicked?.addListener(async (notificationId, buttonIndex) => {
+  if (!notificationId.startsWith('paused-reminder:')) return;
+  const choreId = notificationId.slice('paused-reminder:'.length);
+  chrome.notifications?.clear?.(notificationId).catch?.(() => {});
+  if (!choreId) return;
+
+  if (buttonIndex === 0) {
+    const chore = await getChore(choreId);
+    if (!chore) return;
+    const permSt = await getChorePermissionStatus(chore);
+    if (!permSt.ready) {
+      await chrome.tabs.create({
+        url: chrome.runtime.getURL(`dist/sidepanel.html#edit:${choreId}`),
+      });
+      return;
+    }
+    const updated = await setChoreEnabled(choreId, true);
+    if (updated) {
+      await syncChoreAlarm(updated, true);
+      startEvents(handleDispatchedEvent, fastPathEventRunner).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+      log(`Re-enabled paused chore '${updated.name}' from notification.`);
+    }
+  } else if (buttonIndex === 1) {
+    await markChorePauseReminderState(choreId, { dismissedAt: Date.now() });
+    const refreshed = await getChore(choreId);
+    if (refreshed) {
+      await syncChoreAlarm(refreshed, false);
+    }
+    chrome.runtime.sendMessage({ type: 'chores-updated', choreId }).catch(() => {});
   }
 });
 
@@ -541,10 +685,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await clearPendingPermissionAction();
         const choreId = String(msg.choreId || '');
         const enabled = Boolean(msg.enabled);
-        const updated = await setChoreEnabled(choreId, enabled);
+        const resumeAt =
+          typeof msg.resumeAt === 'number' && Number.isFinite(msg.resumeAt)
+            ? msg.resumeAt
+            : msg.resumeAt === null
+              ? null
+              : undefined;
+        const updated = await setChoreEnabled(choreId, enabled, { resumeAt });
         if (updated) {
           await syncChoreAlarm(updated, true);
           startEvents(handleDispatchedEvent, fastPathEventRunner).catch(() => {});
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({ ok: Boolean(updated), chore: updated });
+      } else if (msgType === 'snooze-chore') {
+        const choreId = String(msg.choreId || '');
+        const resumeAt = Number(msg.resumeAt);
+        if (!Number.isFinite(resumeAt) || resumeAt <= Date.now()) {
+          sendResponse({ ok: false, error: 'Invalid snooze resume time' });
+          return;
+        }
+        const updated = await setChoreEnabled(choreId, false, { resumeAt });
+        if (updated) {
+          await syncChoreAlarm(updated, true);
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({ ok: Boolean(updated), chore: updated });
+      } else if (msgType === 'dismiss-pause-reminder') {
+        const choreId = String(msg.choreId || '');
+        const updated = await markChorePauseReminderState(choreId, { dismissedAt: Date.now() });
+        if (updated) {
+          await syncChoreAlarm(updated, false);
+          chrome.notifications?.clear?.(`paused-reminder:${choreId}`).catch?.(() => {});
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
         }
         sendResponse({ ok: Boolean(updated), chore: updated });
       } else if (msgType === 'import-chores') {
@@ -572,6 +745,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const attachments = Array.isArray(msg.attachments) ? msg.attachments : undefined;
         const drafted = await draftChoreFromDescription(description, cfg, attachments);
         sendResponse({ ok: true, ...drafted });
+      } else if (msgType === 'refine-chore') {
+        const chore = await getChore(String(msg.choreId || ''));
+        if (!chore) {
+          sendResponse({ ok: false, error: 'Chore not found' });
+          return;
+        }
+        const feedback = String(msg.feedback || '');
+        const attachments = Array.isArray(msg.attachments) ? msg.attachments : undefined;
+        const refined = await refineChoreWithFeedback(chore, feedback, cfg, attachments);
+        let routineValidated = true;
+        let validationWarning: string | undefined;
+
+        // Dry-run validate any AI-updated local script before presenting/saving it
+        if (refined.routineUpdated && refined.updatedChore.routine?.code?.trim()) {
+          const check = await validateRoutineInSandbox(
+            refined.updatedChore,
+            refined.updatedChore.routine.code,
+          );
+          if (!check.ok) {
+            routineValidated = false;
+            validationWarning = `Updated instructions cleanly, but kept the previous local script because the edited script failed dry-run validation (${check.error || 'syntax/runtime error'}).`;
+            refined.updatedChore = normalizeChore({
+              ...refined.updatedChore,
+              routine: chore.routine,
+              previousRoutine: chore.previousRoutine,
+            });
+            refined.routineUpdated = false;
+          }
+        }
+
+        sendResponse({
+          ok: true,
+          updatedChore: refined.updatedChore,
+          changeSummary: validationWarning
+            ? `${refined.changeSummary} (${validationWarning})`
+            : refined.changeSummary,
+          permissionReasons: refined.permissionReasons,
+          routineUpdated: refined.routineUpdated,
+          routineValidated,
+        });
       } else if (msgType === 'compile-chore-routine') {
         const chore = await getChore(String(msg.choreId || ''));
         if (!chore) {

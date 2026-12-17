@@ -1310,3 +1310,44 @@ dialog.chore-dialog::backdrop {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* Inline Feedback & Timed Pause Snooze */
+.snooze-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--warn-soft);
+  border: 1px solid rgba(217, 119, 6, 0.25);
+}
+
+.inline-feedback-box {
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(79, 70, 229, 0.28);
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inline-feedback-form {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inline-feedback-form .input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12px;
+  background: var(--surface);
+}
+
+.feedback-panel {
+  border-color: rgba(79, 70, 229, 0.3);
+  background: var(--accent-soft);
+}

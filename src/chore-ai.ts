@@ -32,6 +32,7 @@ import { createExtensionModels, resolveExtensionModel } from './pi-runtime';
 import { inferPermissionsFromPrompt } from './capabilities';
 import { activeKey, type Config } from './config';
 import {
+  normalizeChore,
   normalizeHostPermissions,
   normalizePermissions,
   normalizeSchedule,
@@ -84,6 +85,32 @@ const CompiledRoutineSchema = obj({
   fallbackToAgent: opt(bool()),
   runOnBoot: opt(bool()),
   notes: opt(str()),
+});
+
+const ChoreRefinementResponseSchema = obj({
+  changeSummary: str(),
+  name: opt(str()),
+  description: opt(str()),
+  prompt: str(),
+  permissions: opt(arr(str())),
+  hostPermissions: opt(arr(str())),
+  schedule: opt(
+    obj({
+      kind: oneOf(['manual', 'interval', 'daily', 'weekly'] as const),
+      intervalMinutes: opt(num()),
+      timeOfDay: opt(str()),
+      daysOfWeek: opt(arr(num())),
+      waitForIdle: opt(bool()),
+      idleSeconds: opt(num()),
+      runOnStartup: opt(bool()),
+    }),
+  ),
+  eventTriggers: opt(arr(str())),
+  updateRoutine: opt(bool()),
+  routineCode: opt(str()),
+  routineDescription: opt(str()),
+  routineFallbackToAgent: opt(bool()),
+  routineRunOnBoot: opt(bool()),
 });
 
 function extractAssistantText(res: AssistantMessage): string {
@@ -404,4 +431,192 @@ Runtime environment inside the sandbox:
     },
     notes: ai.notes?.trim() || undefined,
   };
+}
+
+export interface RefineChoreResult {
+  updatedChore: Chore;
+  changeSummary: string;
+  permissionReasons: Record<string, string[]>;
+  routineUpdated: boolean;
+}
+
+/**
+ * Pure helper that applies an AI refinement response onto an existing chore,
+ * stashing any modified local script in `previousRoutine` for 1-click rollback
+ * and marking the refined routine `source: 'user'` so gallery upgrades never
+ * overwrite personal rules.
+ */
+export function applyRefinedChorePatch(
+  existing: Chore,
+  patch: Static<typeof ChoreRefinementResponseSchema>,
+  now = Date.now(),
+): RefineChoreResult {
+  const nextPrompt = patch.prompt.trim() || existing.prompt;
+  const nextDescription =
+    typeof patch.description === 'string' && patch.description.trim()
+      ? patch.description.trim().slice(0, 240)
+      : existing.description;
+  const nextName =
+    typeof patch.name === 'string' && patch.name.trim()
+      ? patch.name.trim().slice(0, 80)
+      : existing.name;
+
+  const inferred = inferPermissionsFromPrompt({
+    prompt: nextPrompt,
+    description: nextDescription,
+    currentPermissions: patch.permissions ?? existing.permissions,
+    currentHostPermissions: patch.hostPermissions ?? existing.hostPermissions,
+  });
+
+  const mergedPerms = normalizePermissions([
+    ...(patch.permissions ?? existing.permissions),
+    ...inferred.permissions,
+  ]);
+  const mergedHosts = normalizeHostPermissions([
+    ...(patch.hostPermissions ?? existing.hostPermissions),
+    ...inferred.hostPermissions,
+  ]);
+
+  const validEventIds = new Set(SUPPORTED_EVENT_TRIGGERS.map((e) => e.id));
+  const nextEvents = Array.isArray(patch.eventTriggers)
+    ? patch.eventTriggers.filter((e) => validEventIds.has(e))
+    : existing.eventTriggers;
+
+  const nextSchedule = patch.schedule ? normalizeSchedule(patch.schedule) : existing.schedule;
+
+  const trimmedCode = typeof patch.routineCode === 'string' ? patch.routineCode.trim() : '';
+  const routineUpdated = Boolean(
+    patch.updateRoutine &&
+      trimmedCode.length > 10 &&
+      trimmedCode !== (existing.routine?.code ?? '').trim(),
+  );
+
+  let nextRoutine = existing.routine;
+  let nextPreviousRoutine = existing.previousRoutine;
+  if (routineUpdated) {
+    if (existing.routine?.code?.trim()) {
+      nextPreviousRoutine = { ...existing.routine };
+    }
+    nextRoutine = {
+      enabled: existing.routine ? existing.routine.enabled : true,
+      code: trimmedCode,
+      description:
+        patch.routineDescription?.trim() ||
+        existing.routine?.description ||
+        `Local script for ${nextName}`,
+      fallbackToAgent:
+        patch.routineFallbackToAgent !== undefined
+          ? Boolean(patch.routineFallbackToAgent)
+          : existing.routine?.fallbackToAgent !== false,
+      runOnBoot:
+        patch.routineRunOnBoot !== undefined
+          ? Boolean(patch.routineRunOnBoot)
+          : Boolean(existing.routine?.runOnBoot),
+      source: 'user',
+      updatedAt: now,
+    };
+  }
+
+  const updatedChore = normalizeChore({
+    ...existing,
+    name: nextName,
+    description: nextDescription,
+    prompt: nextPrompt,
+    permissions: mergedPerms,
+    hostPermissions: mergedHosts,
+    schedule: nextSchedule,
+    eventTriggers: nextEvents,
+    ...(nextRoutine ? { routine: nextRoutine } : {}),
+    ...(nextPreviousRoutine ? { previousRoutine: nextPreviousRoutine } : {}),
+    updatedAt: now,
+  });
+
+  return {
+    updatedChore,
+    changeSummary: patch.changeSummary.trim() || `Updated "${existing.name}" with your feedback.`,
+    permissionReasons: inferred.reasons,
+    routineUpdated,
+  };
+}
+
+/**
+ * Refines an existing chore based on plain-English / voice-dictated feedback
+ * and/or attached reference images (e.g. "don't group jetski tabs ever").
+ * Updates both the Markdown prompt and (when present) the 0-token local script
+ * so both execution paths enforce the user's feedback consistently.
+ */
+export async function refineChoreWithFeedback(
+  chore: Chore,
+  feedback: string,
+  config: Config,
+  attachments?: Array<Pick<ChoreImageAttachment, 'name' | 'mimeType' | 'dataUrl'>>,
+): Promise<RefineChoreResult> {
+  const trimmed = (feedback || '').trim();
+  const imageParts: ImageContent[] = [];
+  const imageNames: string[] = [];
+
+  if (Array.isArray(attachments)) {
+    for (const att of attachments.slice(0, MAX_CHORE_IMAGES)) {
+      const parsed = parseAttachmentImageData(att);
+      if (parsed) {
+        imageParts.push({
+          type: 'image',
+          data: parsed.data,
+          mimeType: parsed.mimeType,
+        });
+        imageNames.push(att.name || `image-${imageParts.length}`);
+      }
+    }
+  }
+
+  if (!trimmed && imageParts.length === 0) {
+    throw new Error('Type or speak feedback, or attach a screenshot first.');
+  }
+
+  const hasRoutine = Boolean(chore.routine?.code?.trim());
+  const systemPrompt = `You are the Chores Editor for a Chrome MV3 browser automation extension called "Chores".
+The user already has a configured chore and is giving natural-language or voice-dictated feedback (and/or screenshot(s)) to adjust how it behaves (for example: "don't group jetski tabs ever", "run every 30 minutes instead", "ignore pinned and YouTube tabs").
+
+Your job:
+1. Apply the user's feedback cleanly and surgically to the chore's \`prompt\` while preserving all unrelated working rules.
+2. ${
+    hasRoutine
+      ? `**IMPORTANT**: This chore has an active 0-token local \`code_mode\` JavaScript routine! If the feedback changes filtering, exclusions, domains/titles, grouping, sorting, or cleanup rules, you MUST ALSO update \`routineCode\` (and set \`updateRoutine: true\`) so the local 0-token pre-pass enforces the new rule identically (for example, adding a case-insensitive domain/title/URL check like \`/jetski/i.test((t.domain || '') + ' ' + (t.title || '') + ' ' + (t.url || ''))\` to the skip/exclude filter). Preserve the exact tool signatures (\`tools.tab_list({})\` returns an array, \`tools.tab_close({ tabIds: [...] })\`, \`tools.tab_group({ groups: [...] })\`, \`tools.storage_get({ key })\`, \`tools.storage_set({ key, value })\`).`
+      : 'Leave `updateRoutine: false` unless the user explicitly asks to add a local script.'
+  }
+3. Only change \`schedule\`, \`eventTriggers\`, \`permissions\`, \`hostPermissions\`, \`name\`, or \`description\` if the user's feedback asks for it. Otherwise omit them (or keep them identical).
+   - Valid optional permissions: ${ALLOWED_PERM_LIST}
+   - Valid event triggers: ${ALLOWED_EVENT_LIST}
+4. Write a crisp, user-friendly \`changeSummary\` (1–2 plain-English sentences, no emojis) explaining exactly what you updated so the user can review before saving.`;
+
+  const userLines: string[] = [
+    `Existing chore to update:`,
+    `Name: ${chore.name}`,
+    `Description: ${chore.description}`,
+    `Schedule: ${JSON.stringify(chore.schedule)}`,
+    `Event Triggers: ${JSON.stringify(chore.eventTriggers)}`,
+    `Permissions: ${JSON.stringify(chore.permissions)}`,
+    `Current Prompt:\n${chore.prompt}`,
+  ];
+  if (hasRoutine) {
+    userLines.push(`Current 0-token local script (\`routine.code\`):\n\`\`\`js\n${chore.routine!.code}\n\`\`\``);
+  }
+  userLines.push(
+    trimmed
+      ? `User feedback to apply:\n\n${trimmed}`
+      : 'Apply the changes shown in the attached reference image(s).',
+  );
+  if (imageNames.length > 0) {
+    userLines.push(`Attached image(s): ${imageNames.join(', ')}`);
+  }
+
+  const ai = await completeStructured({
+    config,
+    systemPrompt,
+    userText: userLines.join('\n\n'),
+    images: imageParts,
+    schema: ChoreRefinementResponseSchema,
+  });
+
+  return applyRefinedChorePatch(chore, ai);
 }

@@ -55,6 +55,21 @@
         <button id="btn-stop-run" class="btn btn-danger btn-xs">Stop</button>
       </div>
 
+      <!-- Proactive Paused Schedule Reminder -->
+      <div id="paused-reminder-banner" class="banner banner-warn hidden" role="status">
+        <div class="undo-banner-info">
+          <span id="paused-reminder-text">A scheduled chore is turned off.</span>
+          <span id="paused-reminder-count" class="pill pill-warn hidden"></span>
+        </div>
+        <div class="chore-actions-right">
+          <button id="btn-paused-enable" class="btn btn-primary btn-xs">Turn On</button>
+          <button id="btn-paused-snooze" class="btn btn-xs" title="Auto-resume in 2 hours">2h</button>
+          <button id="btn-paused-dismiss" class="btn btn-xs btn-icon" aria-label="Keep paused">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+          </button>
+        </div>
+      </div>
+
       <!-- Chores View -->
       <section id="view-chores" class="chore-list">
         <form id="quick-create-form" class="quick-create-bar">
