@@ -34,6 +34,11 @@ import {
   buildDiagnosticLogBundle,
   downloadDiagnosticLogBundle,
 } from './ui-shared';
+import {
+  ONBOARDING_STATE_KEY,
+  resolveOnboardingPromptKind,
+  type OnboardingState,
+} from './ui-format';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -127,8 +132,48 @@ async function loadUI(): Promise<void> {
   if (currentConfig.ui?.showAuditLog !== false && staticCfg.features?.showAuditLog !== false) {
     await refreshAudit();
   }
+  await refreshPostKeyDiscoverCard();
   await renderOptionalPermissions();
   wireEventHandlers();
+}
+
+async function openWorkspaceFromOptions(hash = ''): Promise<void> {
+  try {
+    if (hash) {
+      await chrome.storage.local.set({ __chores_workspace_nav: hash });
+    }
+    const win = await chrome.windows.getCurrent();
+    if (win?.id && chrome.sidePanel?.open) {
+      await chrome.sidePanel.open({ windowId: win.id });
+      return;
+    }
+  } catch (err) {
+    console.warn('Could not open side panel directly:', err);
+  }
+  const url = chrome.runtime.getURL(`dist/sidepanel.html${hash ? `#${hash}` : ''}`);
+  await chrome.tabs.create({ url });
+}
+
+async function refreshPostKeyDiscoverCard(scrollIntoView = false): Promise<void> {
+  const card = $('postKeyDiscoverCard');
+  if (!card) return;
+  const hasKey = Boolean(activeKey(currentConfig));
+  let state: OnboardingState = {};
+  try {
+    const stored = await chrome.storage.local.get(ONBOARDING_STATE_KEY);
+    const raw = stored[ONBOARDING_STATE_KEY];
+    if (raw && typeof raw === 'object') {
+      state = raw as OnboardingState;
+    }
+  } catch {
+    state = {};
+  }
+  const shouldShow = resolveOnboardingPromptKind(hasKey, state) === 'ai-discover';
+  const wasHidden = card.hidden;
+  card.hidden = !shouldShow;
+  if (shouldShow && (scrollIntoView || wasHidden) && scrollIntoView) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 }
 
 function setDisplay(id: string, value: string): void {
@@ -546,15 +591,40 @@ function wireEventHandlers(): void {
   // Side Panel open navigation
   const navSidePanelBtn = $('navSidePanel');
   if (navSidePanelBtn) {
-    navSidePanelBtn.addEventListener('click', async () => {
+    navSidePanelBtn.addEventListener('click', () => {
+      void openWorkspaceFromOptions();
+    });
+  }
+
+  // Post-API-key AI Discover prompt actions
+  const runDiscoverBtn = $('btnOptionsRunDiscover');
+  if (runDiscoverBtn) {
+    runDiscoverBtn.addEventListener('click', () => {
+      void openWorkspaceFromOptions('discover-ai');
+    });
+  }
+  const openWorkspaceBtn = $('btnOptionsOpenWorkspace');
+  if (openWorkspaceBtn) {
+    openWorkspaceBtn.addEventListener('click', () => {
+      void openWorkspaceFromOptions();
+    });
+  }
+  const dismissDiscoverBtn = $('btnOptionsDismissDiscover');
+  if (dismissDiscoverBtn) {
+    dismissDiscoverBtn.addEventListener('click', async () => {
       try {
-        const win = await chrome.windows.getCurrent();
-        if (win?.id && chrome.sidePanel?.open) {
-          await chrome.sidePanel.open({ windowId: win.id });
-        }
-      } catch (err) {
-        console.warn('Could not open side panel directly:', err);
+        const stored = await chrome.storage.local.get(ONBOARDING_STATE_KEY);
+        const prev = stored[ONBOARDING_STATE_KEY];
+        const next: OnboardingState = {
+          ...(prev && typeof prev === 'object' ? (prev as OnboardingState) : {}),
+          aiDiscoverDismissed: true,
+        };
+        await chrome.storage.local.set({ [ONBOARDING_STATE_KEY]: next });
+      } catch {
+        // ignore
       }
+      const card = $('postKeyDiscoverCard');
+      if (card) card.hidden = true;
     });
   }
 
@@ -590,6 +660,7 @@ function wireEventHandlers(): void {
         if (onboardingEl && (hasActiveKey || currentConfig.onboarded)) {
           onboardingEl.hidden = true;
         }
+        await refreshPostKeyDiscoverCard(hasActiveKey);
       } catch (err) {
         toast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       } finally {

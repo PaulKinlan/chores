@@ -44,6 +44,7 @@ export const RESERVED_SYSTEM_KEYS = new Set<string>([
   '__chores_seeded_v1',
   '__chores_workspace_nav',
   '__chores_interaction_signals',
+  '__chores_onboarding_state',
 ]);
 
 /**

@@ -95,13 +95,20 @@
         <div id="quick-attachment-strip" class="attachment-strip compact hidden"></div>
 
         <div id="quick-draft-preview" class="panel hidden"></div>
+        <div id="popup-onboarding-card" class="onboarding-card hidden"></div>
         <div id="popup-chore-list" class="chore-list"></div>
 
         <div class="toolbar-row">
-          <button id="btn-browse-gallery" class="btn btn-soft btn-xs">
-            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
-            Browse Chore Gallery
-          </button>
+          <div class="chore-actions-left">
+            <button id="btn-browse-gallery" class="btn btn-soft btn-xs">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+              Gallery
+            </button>
+            <button id="btn-open-discover" class="btn btn-xs">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5Z"/></svg>
+              Discover
+            </button>
+          </div>
           <button id="btn-open-artifacts" class="btn btn-xs">
             <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h7.5l4.5 4.5v12.5a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5 20.5V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M14 3.5V8h4.5"/><path d="M8.5 12.5h7M8.5 16h5"/></svg>
             Artifacts

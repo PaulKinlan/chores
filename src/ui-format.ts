@@ -176,3 +176,41 @@ export function formatResumeLabel(resumeAt?: number, nowMs: number = Date.now())
   const label = formatNextRunLabel(resumeAt, nowMs);
   return label ? label.replace(/^Next\s+/i, 'Resumes ') : null;
 }
+
+export const ONBOARDING_STATE_KEY = '__chores_onboarding_state';
+
+export interface OnboardingState {
+  aiDiscoverCompletedAt?: number;
+  aiDiscoverDismissed?: boolean;
+  welcomeDismissed?: boolean;
+}
+
+export type OnboardingPromptKind = 'ai-discover' | 'setup-key' | 'none';
+
+/**
+ * Determines which first-run prompt (if any) to show based on API key status
+ * and persisted onboarding state.
+ */
+export function resolveOnboardingPromptKind(
+  hasApiKey: boolean,
+  state?: OnboardingState | null,
+): OnboardingPromptKind {
+  if (hasApiKey) {
+    return !state?.aiDiscoverCompletedAt && !state?.aiDiscoverDismissed
+      ? 'ai-discover'
+      : 'none';
+  }
+  return !state?.welcomeDismissed ? 'setup-key' : 'none';
+}
+
+/**
+ * Returns a concise provider badge label suitable for narrow popup/side-panel headers.
+ */
+export function formatProviderBadgeLabel(provider: string | undefined, hasKey: boolean): string {
+  if (!hasKey) return 'API Key';
+  const norm = (provider ?? '').trim().toLowerCase();
+  if (norm === 'google') return 'Gemini';
+  if (norm === 'anthropic') return 'Claude';
+  if (norm === 'openai') return 'OpenAI';
+  return norm || 'Ready';
+}

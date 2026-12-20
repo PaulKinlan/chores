@@ -233,7 +233,9 @@ export type UiIconId =
   | 'copy'
   | 'download'
   | 'terminal'
-  | 'refresh';
+  | 'refresh'
+  | 'more'
+  | 'compass';
 
 const UI_ICON_BODIES: Record<UiIconId, string> = {
   play: `<path d="M7.5 5.5 18 12 7.5 18.5V5.5Z" fill="currentColor" stroke="none" />`,
@@ -309,6 +311,8 @@ const UI_ICON_BODIES: Record<UiIconId, string> = {
     <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
     <path d="M19.5 4.5v3.8h-3.8" />
   `,
+  more: `<circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none" />`,
+  compass: `<circle cx="12" cy="12" r="8.5" /><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5Z" />`,
 };
 
 const LEGACY_EMOJI_MAP: Record<string, ChoreIconId> = {

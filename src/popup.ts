@@ -23,14 +23,18 @@ import {
   type PausedScheduleNotice,
 } from './chore-scheduler';
 import {
+  ONBOARDING_STATE_KEY,
   computeTomorrowMorningMs,
   escapeHtml,
   formatNextRunLabel,
+  formatProviderBadgeLabel,
   formatResumeLabel,
   normalizeDryRunActions,
   relativeTime,
   resolveActiveUndoToasts,
+  resolveOnboardingPromptKind,
   type DryRunActionItem,
+  type OnboardingState,
 } from './ui-format';
 import {
   ACTIVE_UNDO_TOASTS_KEY,
@@ -67,6 +71,8 @@ let nextRunById = new Map<string, number>();
 let dryRunPreviewById = new Map<string, DryRunPreviewState>();
 let activeUndoStack: ActiveUndoToast[] = [];
 let pausedNotices: PausedScheduleNotice[] = [];
+let hasConfiguredApiKey = false;
+let onboardingState: OnboardingState = {};
 let feedbackOpenChoreId: string | null = null;
 let feedbackDraftByChoreId = new Map<string, string>();
 let pendingRefinementByChoreId = new Map<
@@ -131,15 +137,90 @@ async function openWorkspace(hash = ''): Promise<void> {
 async function refreshApiKeyBadge(): Promise<void> {
   const cfg = await getConfig();
   const hasKey = Boolean(activeKey(cfg));
+  hasConfiguredApiKey = hasKey;
   const badge = $('btn-key-status');
+  badge.textContent = formatProviderBadgeLabel(cfg.provider, hasKey);
   if (hasKey) {
     badge.className = 'pill pill-success';
-    badge.textContent = `${cfg.provider} ready`;
-    badge.title = `Active model: ${cfg.model}. Click to change in Settings.`;
+    badge.title = `Active model: ${cfg.provider} · ${cfg.model}. Click to change in Settings.`;
   } else {
     badge.className = 'pill pill-warn';
-    badge.textContent = 'Set API key';
     badge.title = 'Add an API key for AI chores (0-token scripts still work without a key)';
+  }
+  renderOnboardingPrompt();
+}
+
+async function loadOnboardingState(): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(ONBOARDING_STATE_KEY);
+    const raw = stored[ONBOARDING_STATE_KEY];
+    onboardingState = raw && typeof raw === 'object' ? (raw as OnboardingState) : {};
+  } catch {
+    onboardingState = {};
+  }
+  renderOnboardingPrompt();
+}
+
+async function updateOnboardingState(patch: Partial<OnboardingState>): Promise<void> {
+  onboardingState = { ...onboardingState, ...patch };
+  try {
+    await chrome.storage.local.set({ [ONBOARDING_STATE_KEY]: onboardingState });
+  } catch {
+    // ignore
+  }
+  renderOnboardingPrompt();
+}
+
+function renderOnboardingPrompt(): void {
+  const card = $('popup-onboarding-card');
+  const kind = resolveOnboardingPromptKind(hasConfiguredApiKey, onboardingState);
+  if (kind === 'none') {
+    card.classList.add('hidden');
+    card.innerHTML = '';
+    return;
+  }
+
+  card.classList.remove('hidden');
+  if (kind === 'ai-discover') {
+    card.innerHTML = `
+      <div class="onboarding-card-top">
+        <div>
+          <h2 class="onboarding-card-title">Try AI Discover</h2>
+          <p class="onboarding-card-desc">Scan your open tabs and patterns with AI to suggest tailored chores.</p>
+        </div>
+        <button type="button" id="popup-onboard-dismiss" class="btn btn-xs btn-icon" aria-label="Dismiss">${renderUiIcon('close', 13)}</button>
+      </div>
+      <div class="onboarding-card-actions">
+        <button type="button" id="popup-onboard-ai-discover" class="btn btn-primary btn-xs">${renderUiIcon('compass', 12)} Run AI Discover</button>
+        <button type="button" id="popup-onboard-later" class="btn btn-xs">Not now</button>
+      </div>`;
+    document.getElementById('popup-onboard-ai-discover')?.addEventListener('click', () => {
+      void openWorkspace('discover-ai');
+    });
+    document.getElementById('popup-onboard-later')?.addEventListener('click', () => {
+      void updateOnboardingState({ aiDiscoverDismissed: true });
+    });
+    document.getElementById('popup-onboard-dismiss')?.addEventListener('click', () => {
+      void updateOnboardingState({ aiDiscoverDismissed: true });
+    });
+  } else {
+    card.innerHTML = `
+      <div class="onboarding-card-top">
+        <div>
+          <h2 class="onboarding-card-title">Set up AI Discover</h2>
+          <p class="onboarding-card-desc">Add an API key to let AI suggest chores from your browser habits.</p>
+        </div>
+        <button type="button" id="popup-onboard-dismiss" class="btn btn-xs btn-icon" aria-label="Dismiss">${renderUiIcon('close', 13)}</button>
+      </div>
+      <div class="onboarding-card-actions">
+        <button type="button" id="popup-onboard-set-key" class="btn btn-primary btn-xs">Set API Key</button>
+      </div>`;
+    document.getElementById('popup-onboard-set-key')?.addEventListener('click', () => {
+      chrome.runtime.openOptionsPage();
+    });
+    document.getElementById('popup-onboard-dismiss')?.addEventListener('click', () => {
+      void updateOnboardingState({ welcomeDismissed: true });
+    });
   }
 }
 
@@ -394,8 +475,27 @@ function renderChoresList(): void {
         lastRunHtml = renderDryRunPreviewBox(dryPreview);
       } else if (chore.lastSummary) {
         const cls = chore.lastStatus === 'error' ? 'status-error' : '';
-        lastRunHtml = `<div class="chore-last-run ${cls}">${escapeHtml(chore.lastSummary)} <span style="opacity:0.75">(${relativeTime(chore.lastRunAt)})</span></div>`;
+        lastRunHtml = `<div class="chore-last-run ${cls}" title="${escapeHtml(chore.lastSummary)}">${escapeHtml(chore.lastSummary)} <span style="opacity:0.75">(${relativeTime(chore.lastRunAt)})</span></div>`;
       }
+
+      const sublineParts = [
+        `<span>${escapeHtml(scheduleLabel)}</span>`,
+        ...(nextRunLabel ? [`<span>${escapeHtml(nextRunLabel)}</span>`] : []),
+        ...(isRoutine
+          ? [`<span class="subline-success">${chore.routine?.fallbackToAgent !== false ? '0-token + AI' : '0-token'}</span>`]
+          : []),
+        ...(adviceCount > 0 ? [`<span class="subline-accent">${adviceCount} rule${adviceCount === 1 ? '' : 's'}</span>`] : []),
+      ];
+
+      const alertPillsHtml = [
+        resumeLabel ? `<span class="pill pill-warn">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(resumeLabel)}</span>` : '',
+        autoPausedReason ? `<span class="pill pill-danger">Auto-paused</span>` : '',
+        missingPerms.length > 0
+          ? `<span class="pill pill-warn">Needs: ${escapeHtml(missingPerms.join(', '))}</span>`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('');
 
       return `
         <article class="chore-card ${chore.enabled ? '' : 'paused'}" data-chore-id="${escapeHtml(chore.id)}">
@@ -412,19 +512,8 @@ function renderChoresList(): void {
               <span class="switch-track"></span>
             </label>
           </div>
-          <div class="chore-meta">
-            <span class="pill">${escapeHtml(scheduleLabel)}</span>
-            ${nextRunLabel ? `<span class="pill pill-next">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(nextRunLabel)}</span>` : ''}
-            ${resumeLabel ? `<span class="pill pill-warn">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(resumeLabel)}</span>` : ''}
-            ${isRoutine ? `<span class="pill pill-success">${renderUiIcon('bolt', 12)} ${chore.routine?.fallbackToAgent !== false ? '0-token + AI' : '0-token'}</span>` : ''}
-            ${adviceCount > 0 ? `<span class="pill pill-accent">${adviceCount} rule${adviceCount === 1 ? '' : 's'}</span>` : ''}
-            ${autoPausedReason ? `<span class="pill pill-danger">Auto-paused</span>` : ''}
-            ${
-              missingPerms.length > 0
-                ? `<span class="pill pill-warn">Needs: ${escapeHtml(missingPerms.join(', '))}</span>`
-                : ''
-            }
-          </div>
+          <div class="chore-subline">${sublineParts.join('<span class="subline-sep">·</span>')}</div>
+          ${alertPillsHtml ? `<div class="chore-meta">${alertPillsHtml}</div>` : ''}
           ${autoPauseBannerHtml}
           ${learningBannerHtml}
           ${snoozeBarHtml}
@@ -1119,6 +1208,7 @@ async function init(): Promise<void> {
 
   $('btn-open-panel').addEventListener('click', () => void openWorkspace());
   $('btn-browse-gallery').addEventListener('click', () => void openWorkspace('gallery'));
+  $('btn-open-discover').addEventListener('click', () => void openWorkspace('discover'));
   $('btn-view-all-history').addEventListener('click', () => void openWorkspace('history'));
   $('btn-copy-debug-logs').addEventListener('click', async () => {
     const btn = $('btn-copy-debug-logs') as HTMLButtonElement;
@@ -1336,10 +1426,27 @@ async function init(): Promise<void> {
       applyLiveRunStatus(msg.status);
     }
   });
+  chrome.storage?.onChanged?.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes[ONBOARDING_STATE_KEY]) {
+      const next = changes[ONBOARDING_STATE_KEY].newValue;
+      onboardingState = next && typeof next === 'object' ? (next as OnboardingState) : {};
+      renderOnboardingPrompt();
+    }
+    if (changes.keys || changes.provider || changes.model) {
+      void refreshApiKeyBadge();
+    }
+  });
   chrome.permissions?.onAdded?.addListener(() => void loadChores());
   chrome.permissions?.onRemoved?.addListener(() => void loadChores());
 
-  await Promise.all([refreshApiKeyBadge(), refreshUndoBanner(), refreshRunningStatus(), loadChores()]);
+  await Promise.all([
+    loadOnboardingState(),
+    refreshApiKeyBadge(),
+    refreshUndoBanner(),
+    refreshRunningStatus(),
+    loadChores(),
+  ]);
 
   statusPollTimer = window.setInterval(() => {
     void refreshRunningStatus();

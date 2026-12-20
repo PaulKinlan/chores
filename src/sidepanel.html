@@ -7,110 +7,120 @@
     <link rel="stylesheet" href="chores-ui.css" />
   </head>
   <body class="manager-body">
-    <header class="app-header">
-      <div class="brand">
-        <img src="../icon-32.png" alt="Chores" class="brand-icon" />
-        <div>
-          <h1 class="brand-title">Chores Workspace</h1>
-          <div class="brand-sub" id="mgr-subtitle">Define, schedule, and automate browser tasks</div>
+    <div class="workspace-chrome">
+      <header class="app-header">
+        <div class="brand">
+          <img src="../icon-32.png" alt="Chores" class="brand-icon" />
+          <div>
+            <h1 class="brand-title">Chores</h1>
+            <div class="brand-sub" id="mgr-subtitle">Define, schedule, and automate browser tasks</div>
+          </div>
         </div>
-      </div>
-      <div class="header-actions">
-        <button id="mgr-key-badge" class="pill pill-warn" title="Configure AI provider & API key">
-          Set API Key
-        </button>
-        <button id="mgr-btn-new" class="btn btn-primary btn-xs">
-          <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
-          New Chore
-        </button>
-        <button id="mgr-btn-artifacts" class="btn btn-xs" title="View saved Markdown reports & digests">
-          <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h7.5l4.5 4.5v12.5a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5 20.5V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M14 3.5V8h4.5"/><path d="M8.5 12.5h7M8.5 16h5"/></svg>
-          Artifacts
-        </button>
-        <button id="mgr-btn-options" class="btn btn-xs btn-icon" title="Settings & API Keys" aria-label="Settings">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5v2M4.9 7.9l1.7 1M17.4 15.1l1.7 1M4.9 16.1l1.7-1M17.4 8.9l1.7-1"/><circle cx="12" cy="12" r="7" stroke-dasharray="3.5 2"/></svg>
-        </button>
-      </div>
-    </header>
+        <div class="header-actions">
+          <button id="mgr-key-badge" class="pill pill-warn" title="Configure AI provider &amp; API key">
+            API Key
+          </button>
+          <button id="mgr-btn-new" class="btn btn-primary btn-xs">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+            New
+          </button>
+          <button id="mgr-btn-artifacts" class="btn btn-xs btn-icon" title="Saved Artifacts &amp; Reports" aria-label="Artifacts">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h7.5l4.5 4.5v12.5a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5 20.5V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M14 3.5V8h4.5"/><path d="M8.5 12.5h7M8.5 16h5"/></svg>
+          </button>
+          <button id="mgr-btn-options" class="btn btn-xs btn-icon" title="Settings &amp; API Keys" aria-label="Settings">
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5v2M4.9 7.9l1.7 1M17.4 15.1l1.7 1M4.9 16.1l1.7-1M17.4 8.9l1.7-1"/><circle cx="12" cy="12" r="7" stroke-dasharray="3.5 2"/></svg>
+          </button>
+        </div>
+      </header>
 
-    <nav class="nav-tabs" aria-label="Workspace Sections">
-      <button class="nav-tab active" data-tab="my-chores">My Chores</button>
-      <button class="nav-tab" data-tab="create">
-        <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
-        Quick Create
-      </button>
-      <button class="nav-tab" data-tab="gallery">Chore Gallery</button>
-      <button class="nav-tab" data-tab="discover">
-        <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5Z"/></svg>
-        Discover
-      </button>
-      <button class="nav-tab" data-tab="history">History &amp; Undo</button>
-    </nav>
+      <nav class="nav-tabs" aria-label="Workspace Sections">
+        <button class="nav-tab active" data-tab="my-chores">Chores</button>
+        <button class="nav-tab" data-tab="create">
+          <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+          Create
+        </button>
+        <button class="nav-tab" data-tab="discover">
+          <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5Z"/></svg>
+          Discover
+          <span id="nav-discover-dot" class="tab-dot hidden" aria-hidden="true"></span>
+        </button>
+        <button class="nav-tab" data-tab="gallery">Gallery</button>
+        <button class="nav-tab" data-tab="history">History</button>
+      </nav>
+    </div>
 
     <main class="manager-container">
-      <!-- Active Undo Banner -->
-      <div id="mgr-undo-banner" class="banner banner-undo hidden">
-        <div class="undo-banner-info">
-          <span id="mgr-undo-text">Recent changes applied</span>
-          <span id="mgr-undo-count" class="pill pill-accent hidden"></span>
+      <div class="banner-stack">
+        <!-- Active Undo Banner -->
+        <div id="mgr-undo-banner" class="banner banner-undo hidden">
+          <div class="undo-banner-info">
+            <span id="mgr-undo-text">Recent changes applied</span>
+            <span id="mgr-undo-count" class="pill pill-accent hidden"></span>
+          </div>
+          <div class="chore-actions-right">
+            <button id="mgr-btn-undo-toast" class="btn btn-primary btn-xs">Undo</button>
+            <button id="mgr-btn-dismiss-toast" class="btn btn-xs btn-icon" aria-label="Dismiss">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+            </button>
+          </div>
         </div>
-        <div class="chore-actions-right">
-          <button id="mgr-btn-undo-toast" class="btn btn-primary btn-xs">Undo</button>
-          <button id="mgr-btn-dismiss-toast" class="btn btn-xs btn-icon" aria-label="Dismiss">
-            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
-          </button>
-        </div>
-      </div>
 
-      <!-- Active Run Banner -->
-      <div id="mgr-running-banner" class="banner banner-running hidden">
-        <span><span class="pulse-dot"></span> <span id="mgr-running-text">Running chore...</span></span>
-        <button id="mgr-btn-stop" class="btn btn-danger btn-xs">Stop</button>
-      </div>
+        <!-- Active Run Banner -->
+        <div id="mgr-running-banner" class="banner banner-running hidden">
+          <span><span class="pulse-dot"></span> <span id="mgr-running-text">Running chore...</span></span>
+          <button id="mgr-btn-stop" class="btn btn-danger btn-xs">Stop</button>
+        </div>
 
-      <!-- Proactive Paused Schedule Reminder Banner -->
-      <div id="mgr-paused-banner" class="banner banner-warn hidden" role="status">
-        <div class="undo-banner-info">
-          <span id="mgr-paused-text">A scheduled chore is turned off.</span>
-          <span id="mgr-paused-count" class="pill pill-warn hidden"></span>
+        <!-- Proactive Paused Schedule Reminder Banner -->
+        <div id="mgr-paused-banner" class="banner banner-warn hidden" role="status">
+          <div class="undo-banner-info">
+            <span id="mgr-paused-text">A scheduled chore is turned off.</span>
+            <span id="mgr-paused-count" class="pill pill-warn hidden"></span>
+          </div>
+          <div class="chore-actions-right">
+            <button id="mgr-btn-paused-enable" class="btn btn-primary btn-xs">Turn Back On</button>
+            <button id="mgr-btn-paused-snooze" class="btn btn-xs">Resume in 2h</button>
+            <button id="mgr-btn-paused-dismiss" class="btn btn-xs btn-icon" aria-label="Keep paused">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+            </button>
+          </div>
         </div>
-        <div class="chore-actions-right">
-          <button id="mgr-btn-paused-enable" class="btn btn-primary btn-xs">Turn Back On</button>
-          <button id="mgr-btn-paused-snooze" class="btn btn-xs">Resume in 2h</button>
-          <button id="mgr-btn-paused-dismiss" class="btn btn-xs btn-icon" aria-label="Keep paused">
-            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
-          </button>
-        </div>
-      </div>
 
-      <!-- One-click Microphone Setup Banner (shown on #mic-setup) -->
-      <div id="mgr-mic-setup-banner" class="banner banner-undo hidden" role="status">
-        <div class="undo-banner-info">
-          <span id="mgr-mic-setup-text">Allow microphone access once so voice dictation works in the Popup and Side Panel.</span>
-        </div>
-        <div class="chore-actions-right">
-          <button id="mgr-btn-allow-mic" class="btn btn-primary btn-xs">Allow Microphone</button>
-          <button id="mgr-btn-dismiss-mic" class="btn btn-xs btn-icon" aria-label="Dismiss">
-            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
-          </button>
+        <!-- One-click Microphone Setup Banner (shown on #mic-setup) -->
+        <div id="mgr-mic-setup-banner" class="banner banner-undo hidden" role="status">
+          <div class="undo-banner-info">
+            <span id="mgr-mic-setup-text">Allow microphone access once so voice dictation works in the Popup and Side Panel.</span>
+          </div>
+          <div class="chore-actions-right">
+            <button id="mgr-btn-allow-mic" class="btn btn-primary btn-xs">Allow Microphone</button>
+            <button id="mgr-btn-dismiss-mic" class="btn btn-xs btn-icon" aria-label="Dismiss">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+            </button>
+          </div>
         </div>
       </div>
 
       <!-- TAB 1: MY CHORES -->
       <section id="tab-my-chores" class="chore-list">
+        <div id="mgr-onboarding-card" class="onboarding-card hidden"></div>
         <div class="toolbar-row">
           <input
             id="mgr-search"
             class="input"
             type="search"
             placeholder="Search your chores..."
-            style="max-width: 280px"
+            style="flex: 1 1 150px"
           />
-          <div class="chore-actions-right">
-            <button id="mgr-btn-export" class="btn btn-xs">Export JSON</button>
-            <button id="mgr-btn-import" class="btn btn-xs">Import JSON</button>
-            <input id="mgr-import-file" type="file" accept="application/json,.json" class="hidden" />
-          </div>
+          <details class="card-more-menu">
+            <summary class="btn btn-xs btn-icon" title="Import &amp; Export chores" aria-label="More chore actions">
+              <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+            </summary>
+            <div class="card-more-popover">
+              <button type="button" id="mgr-btn-export" class="menu-item">Export JSON</button>
+              <button type="button" id="mgr-btn-import" class="menu-item">Import JSON</button>
+            </div>
+          </details>
+          <input id="mgr-import-file" type="file" accept="application/json,.json" class="hidden" />
         </div>
         <div id="mgr-chore-list" class="chore-list"></div>
       </section>
@@ -198,18 +208,16 @@
       <!-- TAB 3.5: DISCOVER (FOR YOU & SELF-LEARNING INSIGHTS) -->
       <section id="tab-discover" class="chore-list hidden">
         <div class="panel">
-          <div class="toolbar-row">
-            <div>
-              <h2 style="margin: 0; font-size: 15px">Discover Workflows &amp; Learned Improvements</h2>
-              <div class="field-hint">Analyzes open tabs, groups, recent history, downloads, and undo signals locally (0 tokens) to suggest personalized chores and standing rules.</div>
-            </div>
-            <div class="chore-actions-right">
-              <button type="button" id="btn-discover-local" class="btn btn-soft btn-xs">Analyze Browser (0-token)</button>
-              <button type="button" id="btn-discover-ai" class="btn btn-primary btn-xs">
-                <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
-                Deep AI Suggestions
-              </button>
-            </div>
+          <div>
+            <h2 style="margin: 0; font-size: 15px">Discover Workflows &amp; Learned Improvements</h2>
+            <div class="field-hint">Analyzes open tabs, groups, recent history, downloads, and undo signals locally (0 tokens) to suggest personalized chores and standing rules.</div>
+          </div>
+          <div class="chore-actions-left">
+            <button type="button" id="btn-discover-local" class="btn btn-soft btn-xs">0-Token Scan</button>
+            <button type="button" id="btn-discover-ai" class="btn btn-primary btn-xs">
+              <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+              AI Discover
+            </button>
           </div>
           <div id="discover-insights-row" class="insight-grid"></div>
         </div>
@@ -250,10 +258,22 @@
         <div class="panel">
           <div class="toolbar-row">
             <div>
-              <h2 style="margin: 0; font-size: 14px">Debug Logs &amp; Diagnostics</h2>
-              <div class="field-hint">Export untruncated run traces, tool calls, live stream events, and chore memory (API keys are automatically redacted).</div>
+              <h2 style="margin: 0; font-size: 14px">Recent Chore Runs</h2>
+              <div class="field-hint">Full audit traces including 0-token local script runs and dry-run previews.</div>
             </div>
-            <div class="chore-actions-right">
+            <button id="mgr-btn-clear-audit" class="btn btn-xs">Clear Log</button>
+          </div>
+          <div id="mgr-audit-list" class="chore-list"></div>
+        </div>
+
+        <details class="editor-section">
+          <summary>
+            <span>Debug Logs &amp; Diagnostics</span>
+            <span class="field-hint">Keys redacted</span>
+          </summary>
+          <div class="editor-section-body">
+            <div class="field-hint">Export untruncated run traces, tool calls, live stream events, and chore memory (API keys are automatically redacted).</div>
+            <div class="chore-actions-left">
               <button id="mgr-btn-copy-debug" class="btn btn-soft btn-xs">
                 <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg>
                 Copy Debug Report
@@ -263,35 +283,24 @@
                 Download Full JSON
               </button>
             </div>
-          </div>
-          <details id="mgr-live-logs-details" class="debug-details">
-            <summary class="debug-summary">
-              <span class="inline-heading">
-                <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 10l3 2.5-3 2.5"/><path d="M12.5 15h4"/></svg>
-                Live Execution Stream (<span id="mgr-live-logs-count">0</span> events)
-              </span>
-            </summary>
-            <div class="toolbar-row" style="margin-top: 8px">
-              <span class="field-hint">Real-time step, prompt, tool call, and token telemetry from the service worker.</span>
-              <div class="chore-actions-right">
-                <button type="button" id="mgr-btn-refresh-live-logs" class="btn btn-xs">Refresh</button>
-                <button type="button" id="mgr-btn-clear-live-logs" class="btn btn-xs">Clear Stream</button>
+            <details id="mgr-live-logs-details" class="debug-details">
+              <summary class="debug-summary">
+                <span class="inline-heading">
+                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 10l3 2.5-3 2.5"/><path d="M12.5 15h4"/></svg>
+                  Live Execution Stream (<span id="mgr-live-logs-count">0</span> events)
+                </span>
+              </summary>
+              <div class="toolbar-row" style="margin-top: 8px">
+                <span class="field-hint">Real-time step, prompt, tool call, and token telemetry from the service worker.</span>
+                <div class="chore-actions-right">
+                  <button type="button" id="mgr-btn-refresh-live-logs" class="btn btn-xs">Refresh</button>
+                  <button type="button" id="mgr-btn-clear-live-logs" class="btn btn-xs">Clear Stream</button>
+                </div>
               </div>
-            </div>
-            <div id="mgr-live-logs-list" class="live-logs-list"></div>
-          </details>
-        </div>
-
-        <div class="panel">
-          <div class="toolbar-row">
-            <div>
-              <h2 style="margin: 0; font-size: 14px">Recent Chore Runs</h2>
-              <div class="field-hint">Full audit traces including 0-token local script runs and dry-run previews.</div>
-            </div>
-            <button id="mgr-btn-clear-audit" class="btn btn-xs">Clear Log</button>
+              <div id="mgr-live-logs-list" class="live-logs-list"></div>
+            </details>
           </div>
-          <div id="mgr-audit-list" class="chore-list"></div>
-        </div>
+        </details>
       </section>
     </main>
 
@@ -378,10 +387,15 @@
             </div>
           </div>
 
-          <div class="field">
-            <label>Icon</label>
-            <div id="ed-icon-picker" class="icon-picker-grid" role="radiogroup" aria-label="Choose chore icon"></div>
-          </div>
+          <details id="ed-section-icon" class="editor-section">
+            <summary>
+              <span>Icon</span>
+              <span id="ed-icon-summary" class="field-hint"></span>
+            </summary>
+            <div class="editor-section-body">
+              <div id="ed-icon-picker" class="icon-picker-grid" role="radiogroup" aria-label="Choose chore icon"></div>
+            </div>
+          </details>
 
           <div class="field">
             <label for="ed-description">Short Description</label>
@@ -404,148 +418,158 @@
           </div>
 
           <!-- Schedule & Safety -->
-          <div class="panel" style="padding: 12px">
-            <div class="section-heading">Schedule &amp; Triggers</div>
-            <div class="row-2">
+          <details id="ed-section-schedule" class="editor-section" open>
+            <summary>
+              <span>Schedule &amp; Triggers</span>
+              <span id="ed-sched-summary" class="field-hint"></span>
+            </summary>
+            <div class="editor-section-body">
+              <div class="row-2">
+                <div class="field">
+                  <label for="ed-sched-kind">Run Cadence</label>
+                  <select id="ed-sched-kind" class="select">
+                    <option value="manual">Manual / Event only</option>
+                    <option value="interval">Every N minutes</option>
+                    <option value="daily">Daily at specific time</option>
+                    <option value="weekly">Weekly on specific days</option>
+                  </select>
+                </div>
+                <div class="field" id="ed-interval-wrap">
+                  <label for="ed-interval-min">Interval (minutes)</label>
+                  <input id="ed-interval-min" class="input" type="number" min="1" max="10080" value="30" />
+                </div>
+                <div class="field hidden" id="ed-time-wrap">
+                  <label for="ed-time-of-day">Local Time (24h)</label>
+                  <input id="ed-time-of-day" class="input" type="time" value="18:00" />
+                </div>
+              </div>
+
+              <div class="field hidden" id="ed-days-wrap">
+                <label>Days of Week</label>
+                <div class="weekday-pills" id="ed-weekdays">
+                  <button type="button" class="weekday-pill" data-day="0">Sun</button>
+                  <button type="button" class="weekday-pill" data-day="1">Mon</button>
+                  <button type="button" class="weekday-pill" data-day="2">Tue</button>
+                  <button type="button" class="weekday-pill" data-day="3">Wed</button>
+                  <button type="button" class="weekday-pill" data-day="4">Thu</button>
+                  <button type="button" class="weekday-pill" data-day="5">Fri</button>
+                  <button type="button" class="weekday-pill" data-day="6">Sat</button>
+                </div>
+              </div>
+
+              <div class="row-2">
+                <label class="check-item">
+                  <input type="checkbox" id="ed-wait-idle" />
+                  <span>
+                    <strong>Wait until browser is idle</strong>
+                    <div class="field-hint">Skips scheduled runs while you are actively working</div>
+                  </span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="ed-run-startup" />
+                  <span>
+                    <strong>Run on browser startup</strong>
+                    <div class="field-hint">Runs once after Chrome finishes restoring tabs</div>
+                  </span>
+                </label>
+              </div>
+
               <div class="field">
-                <label for="ed-sched-kind">Run Cadence</label>
-                <select id="ed-sched-kind" class="select">
-                  <option value="manual">Manual / Event only</option>
-                  <option value="interval">Every N minutes</option>
-                  <option value="daily">Daily at specific time</option>
-                  <option value="weekly">Weekly on specific days</option>
+                <label for="ed-shortcut">Keyboard Shortcut Slot</label>
+                <select id="ed-shortcut" class="select">
+                  <option value="">None</option>
+                  <option value="run-chore-1">Chore Shortcut 1 (configure key in chrome://extensions/shortcuts)</option>
+                  <option value="run-chore-2">Chore Shortcut 2</option>
+                  <option value="run-chore-3">Chore Shortcut 3</option>
                 </select>
               </div>
-              <div class="field" id="ed-interval-wrap">
-                <label for="ed-interval-min">Interval (minutes)</label>
-                <input id="ed-interval-min" class="input" type="number" min="1" max="10080" value="30" />
-              </div>
-              <div class="field hidden" id="ed-time-wrap">
-                <label for="ed-time-of-day">Local Time (24h)</label>
-                <input id="ed-time-of-day" class="input" type="time" value="18:00" />
+
+              <div class="field">
+                <label>Browser Event Triggers (Optional)</label>
+                <div class="check-grid" id="ed-events-grid"></div>
               </div>
             </div>
-
-            <div class="field hidden" id="ed-days-wrap">
-              <label>Days of Week</label>
-              <div class="weekday-pills" id="ed-weekdays">
-                <button type="button" class="weekday-pill" data-day="0">Sun</button>
-                <button type="button" class="weekday-pill" data-day="1">Mon</button>
-                <button type="button" class="weekday-pill" data-day="2">Tue</button>
-                <button type="button" class="weekday-pill" data-day="3">Wed</button>
-                <button type="button" class="weekday-pill" data-day="4">Thu</button>
-                <button type="button" class="weekday-pill" data-day="5">Fri</button>
-                <button type="button" class="weekday-pill" data-day="6">Sat</button>
-              </div>
-            </div>
-
-            <div class="row-2">
-              <label class="check-item">
-                <input type="checkbox" id="ed-wait-idle" />
-                <span>
-                  <strong>Wait until browser is idle</strong>
-                  <div class="field-hint">Skips scheduled runs while you are actively working</div>
-                </span>
-              </label>
-              <label class="check-item">
-                <input type="checkbox" id="ed-run-startup" />
-                <span>
-                  <strong>Run on browser startup</strong>
-                  <div class="field-hint">Runs once after Chrome finishes restoring tabs</div>
-                </span>
-              </label>
-            </div>
-
-            <div class="field">
-              <label for="ed-shortcut">Keyboard Shortcut Slot</label>
-              <select id="ed-shortcut" class="select">
-                <option value="">None</option>
-                <option value="run-chore-1">Chore Shortcut 1 (configure key in chrome://extensions/shortcuts)</option>
-                <option value="run-chore-2">Chore Shortcut 2</option>
-                <option value="run-chore-3">Chore Shortcut 3</option>
-              </select>
-            </div>
-
-            <div class="field">
-              <label>Browser Event Triggers (Optional)</label>
-              <div class="check-grid" id="ed-events-grid"></div>
-            </div>
-          </div>
+          </details>
 
           <!-- Permissions Scope -->
-          <div class="panel" style="padding: 12px">
-            <div class="toolbar-row">
-              <div>
-                <div class="section-heading" style="margin: 0">Chrome Permissions Scope</div>
+          <details id="ed-section-perms" class="editor-section">
+            <summary>
+              <span>Permissions Scope</span>
+              <span id="ed-perms-summary" class="field-hint"></span>
+            </summary>
+            <div class="editor-section-body">
+              <div class="toolbar-row">
                 <div class="field-hint">This chore can ONLY access the permissions checked below.</div>
+                <button type="button" id="btn-ed-grant-perms" class="btn btn-warn btn-xs">
+                  Grant Missing Permissions
+                </button>
               </div>
-              <button type="button" id="btn-ed-grant-perms" class="btn btn-warn btn-xs">
-                Grant Missing Permissions
-              </button>
+              <div class="check-grid" id="ed-perms-grid"></div>
+              <label class="check-item">
+                <input type="checkbox" id="ed-host-all-urls" />
+                <span>
+                  <strong>Page Content Access (<code>&lt;all_urls&gt;</code>)</strong>
+                  <div class="field-hint">Only needed if this chore reads webpage text or screenshots pages via <code>scripting</code>.</div>
+                </span>
+              </label>
             </div>
-            <div class="check-grid" id="ed-perms-grid"></div>
-            <label class="check-item">
-              <input type="checkbox" id="ed-host-all-urls" />
-              <span>
-                <strong>Page Content Access (<code>&lt;all_urls&gt;</code>)</strong>
-                <div class="field-hint">Only needed if this chore reads webpage text or screenshots pages via <code>scripting</code>.</div>
-              </span>
-            </label>
-          </div>
+          </details>
 
           <!-- Zero-Token Local Script -->
-          <div class="panel" style="padding: 12px">
-            <div class="toolbar-row">
-              <div>
-                <div class="section-heading inline-heading" style="margin: 0">
-                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 5.5 13.2h6L10.8 21 18.5 10.8h-6L13 3Z"/></svg>
-                  Zero-Token Local Script (code_mode)
-                </div>
+          <details id="ed-section-routine" class="editor-section">
+            <summary>
+              <span>Zero-Token Local Script</span>
+              <span id="ed-routine-summary" class="field-hint"></span>
+            </summary>
+            <div class="editor-section-body">
+              <div class="toolbar-row">
                 <div class="field-hint">Runs deterministically inside Chrome's sandbox with 0 LLM tokens &amp; no API key required.</div>
+                <div class="chore-actions-right">
+                  <button type="button" id="btn-ed-rollback-routine" class="btn btn-warn btn-xs hidden" title="Restore the previous saved version of this chore's local script">
+                    <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16"/><path d="M5 11.5h9.5a4.5 4.5 0 1 1 0 9H12"/></svg>
+                    Rollback Previous Script
+                  </button>
+                  <button type="button" id="btn-ed-compile-routine" class="btn btn-soft btn-xs">
+                    <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+                    Generate Script with AI
+                  </button>
+                </div>
               </div>
-              <div class="chore-actions-right">
-                <button type="button" id="btn-ed-rollback-routine" class="btn btn-warn btn-xs hidden" title="Restore the previous saved version of this chore's local script">
-                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16"/><path d="M5 11.5h9.5a4.5 4.5 0 1 1 0 9H12"/></svg>
-                  Rollback Previous Script
-                </button>
-                <button type="button" id="btn-ed-compile-routine" class="btn btn-soft btn-xs">
-                  <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
-                  Generate Script with AI
-                </button>
+              <div class="row-2">
+                <label class="check-item">
+                  <input type="checkbox" id="ed-routine-enabled" />
+                  <span><strong>Use local script on runs</strong></span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="ed-routine-fallback" checked />
+                  <span><strong>Fallback to AI if unhandled</strong></span>
+                </label>
               </div>
-            </div>
-            <div class="row-2">
               <label class="check-item">
-                <input type="checkbox" id="ed-routine-enabled" />
-                <span><strong>Use local script on runs</strong></span>
+                <input type="checkbox" id="ed-routine-boot" />
+                <span>
+                  <strong>Re-run &amp; re-register on Chrome boot</strong>
+                  <div class="field-hint">Automatically runs this script after Chrome restarts to restore watchers, caches, or rules.</div>
+                </span>
               </label>
-              <label class="check-item">
-                <input type="checkbox" id="ed-routine-fallback" checked />
-                <span><strong>Fallback to AI if unhandled</strong></span>
-              </label>
+              <textarea
+                id="ed-routine-code"
+                class="textarea textarea-code"
+                placeholder="// Optional async JS body using await tools.tab_list({ includeAllWindows: true })&#10;// Return { handled: true, summary: '...' }"
+              ></textarea>
             </div>
-            <label class="check-item">
-              <input type="checkbox" id="ed-routine-boot" />
-              <span>
-                <strong>Re-run &amp; re-register on Chrome boot</strong>
-                <div class="field-hint">Automatically runs this script after Chrome restarts to restore watchers, caches, or rules.</div>
-              </span>
-            </label>
-            <textarea
-              id="ed-routine-code"
-              class="textarea textarea-code"
-              placeholder="// Optional async JS body using await tools.tab_list({ includeAllWindows: true })&#10;// Return { handled: true, summary: '...' }"
-            ></textarea>
-          </div>
+          </details>
 
           <!-- Learned Memory Inspector & Reset -->
-          <details id="ed-memory-panel" class="debug-details hidden">
-            <summary class="debug-summary">Learned Memory &amp; Exclusions</summary>
-            <div class="toolbar-row" style="margin-top: 8px">
-              <span class="field-hint">Inspect domains, preferences, or reviewed tabs saved by this chore.</span>
-              <button type="button" id="btn-ed-reset-memory" class="btn btn-danger btn-xs">Reset Memory</button>
+          <details id="ed-memory-panel" class="editor-section hidden">
+            <summary>Learned Memory &amp; Exclusions</summary>
+            <div class="editor-section-body">
+              <div class="toolbar-row">
+                <span class="field-hint">Inspect domains, preferences, or reviewed tabs saved by this chore.</span>
+                <button type="button" id="btn-ed-reset-memory" class="btn btn-danger btn-xs">Reset Memory</button>
+              </div>
+              <div id="ed-memory-content"></div>
             </div>
-            <div id="ed-memory-content" style="margin-top: 8px"></div>
           </details>
 
           <div id="ed-dryrun-output" class="chore-last-run status-dryrun hidden"></div>
@@ -555,16 +579,16 @@
           <div class="chore-actions-left">
             <button type="button" id="btn-ed-dryrun" class="btn btn-soft">
               <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3.5h5"/><path d="M10.5 3.5v5.2L5.6 17.5A2 2 0 0 0 7.3 20.5h9.4a2 2 0 0 0 1.7-3L13.5 8.7V3.5"/><path d="M8.2 15h7.6"/></svg>
-              Test Dry Run
+              Dry Run
             </button>
             <button type="button" id="btn-ed-reset-template" class="btn btn-xs hidden" title="Sync prompt and local script back to the latest built-in gallery template">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v3.8h-3.8"/></svg>
-              Reset to Latest Template
+              Reset Template
             </button>
           </div>
           <div class="chore-actions-right">
             <button type="button" id="btn-ed-cancel" class="btn">Cancel</button>
-            <button type="submit" id="btn-ed-save" class="btn btn-primary">Save Chore</button>
+            <button type="submit" id="btn-ed-save" class="btn btn-primary">Save</button>
           </div>
         </div>
       </form>

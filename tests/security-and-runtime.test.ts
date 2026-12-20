@@ -71,6 +71,7 @@ test('__chores_* internal keys and activeUndoToasts are strictly locked in state
     '__chores_seeded_v1',
     '__chores_workspace_nav',
     '__chores_interaction_signals',
+    '__chores_onboarding_state',
     '__chores_future_internal',
     'activeUndoToasts',
   ];

@@ -11,8 +11,10 @@ import {
 } from '../src/tools/action-toast';
 import {
   formatNextRunLabel,
+  formatProviderBadgeLabel,
   normalizeDryRunActions,
   resolveActiveUndoToasts,
+  resolveOnboardingPromptKind,
 } from '../src/ui-format';
 
 function makeSnapshot(tabId: number, ts: number): SortSnapshot {
@@ -168,6 +170,20 @@ test('normalizeDryRunActions parses valid actions and drops malformed items', ()
     { tool: 'tab_close', summary: 'Would close 2 duplicate tabs' },
   ]);
   assert.deepEqual(normalizeDryRunActions(undefined), []);
+});
+
+test('resolveOnboardingPromptKind and formatProviderBadgeLabel behave as expected', () => {
+  assert.equal(resolveOnboardingPromptKind(false, {}), 'setup-key');
+  assert.equal(resolveOnboardingPromptKind(false, { welcomeDismissed: true }), 'none');
+  assert.equal(resolveOnboardingPromptKind(true, {}), 'ai-discover');
+  assert.equal(resolveOnboardingPromptKind(true, { aiDiscoverDismissed: true }), 'none');
+  assert.equal(resolveOnboardingPromptKind(true, { aiDiscoverCompletedAt: 123 }), 'none');
+
+  assert.equal(formatProviderBadgeLabel('google', true), 'Gemini');
+  assert.equal(formatProviderBadgeLabel('anthropic', true), 'Claude');
+  assert.equal(formatProviderBadgeLabel('openai', true), 'OpenAI');
+  assert.equal(formatProviderBadgeLabel('google', false), 'API Key');
+  assert.equal(formatProviderBadgeLabel(undefined, true), 'Ready');
 });
 
 test('UX-owned Chores UI files contain zero emojis', () => {
