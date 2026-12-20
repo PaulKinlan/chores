@@ -226,6 +226,29 @@ export function isVoiceDictationSupported(): boolean {
   return getSpeechRecognitionCtor() !== null;
 }
 
+/**
+ * Queries Chrome's microphone permission state for this extension origin without
+ * triggering a prompt (helps popup/sidepanel redirect smoothly to a setup tab).
+ */
+export async function checkMicrophonePermissionState(): Promise<
+  'granted' | 'denied' | 'prompt' | 'unknown'
+> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+      return 'unknown';
+    }
+    const status = await navigator.permissions.query({
+      name: 'microphone' as PermissionName,
+    });
+    if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+      return status.state;
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export interface VoiceDictationOptions {
   /** Called with committed final text + current interim phrase. */
   onTranscript: (finalChunk: string, interimText: string) => void;

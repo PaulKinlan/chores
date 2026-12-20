@@ -684,6 +684,13 @@
             <input id="maxConsecutiveErrors" type="number" min="1" max="50" step="1" value="4" />
             <div class="hint">Automatically pause a scheduled or event chore after this many back-to-back automatic failures.</div>
           </div>
+          <div>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input id="pauseRemindersEnabled" type="checkbox" checked style="width: auto;" />
+              <span>Paused-Schedule Reminders</span>
+            </label>
+            <div class="hint">Send a gentle notification if a paused scheduled chore misses a run so you don't forget to turn it back on.</div>
+          </div>
         </div>
       </fieldset>
 

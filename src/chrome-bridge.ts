@@ -64,6 +64,8 @@ export interface ChromeDiscoverResult {
 export interface ChromeCallOptions {
   dryRun?: boolean;
   runId?: string;
+  /** Optional per-chore permission allowlist strictly enforced on every bridge call. */
+  allowedPermissions?: string[];
 }
 
 export interface ChromeCallResult {
@@ -602,6 +604,21 @@ export const CHROME_API_NAMESPACES: Record<string, ChromeNamespaceSpec> = {
 // ─── Dry-Run State ────────────────────────────────────────────────────────
 
 let chromeBridgeDryRun = false;
+let activeChoreAllowedPerms: Set<string> | null = null;
+
+const BRIDGE_BASE_PERMISSIONS = [
+  'storage',
+  'alarms',
+  'idle',
+  'notifications',
+  'offscreen',
+  'sidePanel',
+];
+
+function buildEffectiveAllowedSet(perms?: string[] | null): Set<string> | null {
+  if (!Array.isArray(perms)) return null;
+  return new Set([...BRIDGE_BASE_PERMISSIONS, ...perms]);
+}
 
 export function setChromeBridgeDryRun(enabled: boolean): void {
   chromeBridgeDryRun = Boolean(enabled);
@@ -609,6 +626,14 @@ export function setChromeBridgeDryRun(enabled: boolean): void {
 
 export function getChromeBridgeDryRun(): boolean {
   return chromeBridgeDryRun;
+}
+
+export function setChromeBridgeAllowedPermissions(perms: string[] | null): void {
+  activeChoreAllowedPerms = buildEffectiveAllowedSet(perms);
+}
+
+export function getChromeBridgeAllowedPermissions(): string[] | null {
+  return activeChoreAllowedPerms ? Array.from(activeChoreAllowedPerms) : null;
 }
 
 // ─── Reserved Storage Key Protection ──────────────────────────────────────
@@ -628,6 +653,7 @@ const BRIDGE_RESERVED_STORAGE_KEYS = new Set<string>([
   'studioLiveOverride',
   'agentSettingsValues',
   'activeUndoToast',
+  'activeUndoToasts',
   'lastSortSnapshot',
   'activePermissionRequest',
 ]);
@@ -636,7 +662,7 @@ export function isReservedStorageKey(rawKey: string): boolean {
   if (typeof rawKey !== 'string') return false;
   const trimmed = rawKey.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('__pib_')) return true;
+  if (trimmed.startsWith('__pib_') || trimmed.startsWith('__chores_')) return true;
   if (BRIDGE_RESERVED_STORAGE_KEYS.has(trimmed)) return true;
   return isReservedKey(trimmed);
 }
@@ -1679,9 +1705,13 @@ async function callChromeMethod(
 export async function discoverChromeApis(options?: {
   namespace?: string;
   includeUngranted?: boolean;
+  allowedPermissions?: string[];
 }): Promise<ChromeDiscoverResult> {
   const filterNs = options?.namespace?.trim() || '';
   const includeUngranted = Boolean(options?.includeUngranted);
+  const effectiveAllowedSet = Array.isArray(options?.allowedPermissions)
+    ? buildEffectiveAllowedSet(options.allowedPermissions)
+    : activeChoreAllowedPerms;
 
   const policy = await getPolicySnapshot();
   const allGranted = await listAllGrantedPermissions();
@@ -1698,7 +1728,11 @@ export async function discoverChromeApis(options?: {
   let grantedCount = 0;
 
   for (const [namespace, spec] of entries) {
-    const blocked = isBlockedByPolicy(namespace, spec, policy);
+    const outOfChoreScope =
+      spec.permission !== null &&
+      effectiveAllowedSet !== null &&
+      !effectiveAllowedSet.has(spec.permission);
+    const blocked = outOfChoreScope || isBlockedByPolicy(namespace, spec, policy);
     let granted = false;
 
     if (!blocked) {
@@ -1956,7 +1990,23 @@ export async function invokeChromeApi(
     };
   }
 
-  // 3. Permission check
+  // 3. Per-chore scope + Chrome permission check
+  const effectiveAllowedSet = Array.isArray(options?.allowedPermissions)
+    ? buildEffectiveAllowedSet(options.allowedPermissions)
+    : activeChoreAllowedPerms;
+  if (
+    spec.permission !== null &&
+    effectiveAllowedSet !== null &&
+    !effectiveAllowedSet.has(spec.permission)
+  ) {
+    return {
+      ok: false,
+      api: normalizedApi,
+      error: `Chrome API "${namespace}" requires permission "${spec.permission}" which is outside this chore's allowed scope.`,
+      tier: spec.tier,
+    };
+  }
+
   if (spec.permission !== null) {
     const granted = await hasChromePermission(spec.permission);
     if (!granted) {

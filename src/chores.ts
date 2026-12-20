@@ -54,6 +54,22 @@ export interface ChoreRoutine {
   updatedAt?: number;
 }
 
+export interface ChoreAdviceEntry {
+  id: string;
+  text: string;
+  source: 'voice' | 'typed' | 'observed';
+  createdAt: number;
+  appliedToRoutine?: boolean;
+}
+
+export interface PendingLearningSuggestion {
+  id: string;
+  text: string;
+  reason: string;
+  evidence?: string;
+  createdAt: number;
+}
+
 export interface Chore {
   id: string;
   name: string;
@@ -100,6 +116,10 @@ export interface Chore {
   pauseReminderSentAt?: number;
   /** Timestamp when the user dismissed the paused-schedule reminder for this pause session. */
   pauseReminderDismissedAt?: number;
+  /** Living follow-on advice accumulated via voice, typing, or approved learnings. */
+  adviceLog?: ChoreAdviceEntry[];
+  /** Proposed self-learned rules awaiting 1-click user approval. */
+  pendingLearnings?: PendingLearningSuggestion[];
 }
 
 export interface ChoreDraft {
@@ -118,6 +138,8 @@ export interface ChoreDraft {
   settings?: Record<string, unknown>;
   templateId?: string;
   templateVersion?: number;
+  adviceLog?: ChoreAdviceEntry[];
+  pendingLearnings?: PendingLearningSuggestion[];
 }
 
 export interface ChorePermissionStatus {
@@ -425,6 +447,37 @@ export function normalizeChore(
     Number.isFinite(input.pauseReminderDismissedAt) &&
     !input.enabled
       ? { pauseReminderDismissedAt: input.pauseReminderDismissedAt }
+      : {}),
+    ...(Array.isArray(input.adviceLog) && input.adviceLog.length > 0
+      ? {
+          adviceLog: input.adviceLog
+            .filter((a) => a && typeof a.text === 'string' && a.text.trim().length > 0)
+            .slice(-50)
+            .map((a) => ({
+              id: typeof a.id === 'string' && a.id.trim() ? a.id.trim() : `adv-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              text: a.text.trim().slice(0, 400),
+              source:
+                a.source === 'voice' || a.source === 'observed' ? a.source : 'typed',
+              createdAt: typeof a.createdAt === 'number' && Number.isFinite(a.createdAt) ? a.createdAt : now,
+              ...(a.appliedToRoutine ? { appliedToRoutine: true } : {}),
+            })),
+        }
+      : {}),
+    ...(Array.isArray(input.pendingLearnings) && input.pendingLearnings.length > 0
+      ? {
+          pendingLearnings: input.pendingLearnings
+            .filter((p) => p && typeof p.text === 'string' && p.text.trim().length > 0)
+            .slice(-15)
+            .map((p) => ({
+              id: typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `lrn-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              text: p.text.trim().slice(0, 320),
+              reason: typeof p.reason === 'string' ? p.reason.trim().slice(0, 320) : '',
+              ...(typeof p.evidence === 'string' && p.evidence.trim()
+                ? { evidence: p.evidence.trim().slice(0, 240) }
+                : {}),
+              createdAt: typeof p.createdAt === 'number' && Number.isFinite(p.createdAt) ? p.createdAt : now,
+            })),
+        }
       : {}),
   };
 }
@@ -850,6 +903,146 @@ export async function rollbackChoreRoutine(choreId: string): Promise<Chore | nul
   });
 }
 
+export async function addChoreAdvice(
+  choreId: string,
+  entry: { text: string; source?: 'voice' | 'typed' | 'observed' },
+): Promise<Chore | null> {
+  const cleanText = (entry.text || '').trim().slice(0, 400);
+  if (!cleanText) return null;
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    const currentLog = Array.isArray(prev.adviceLog) ? [...prev.adviceLog] : [];
+    const lower = cleanText.toLowerCase();
+    if (!currentLog.some((a) => a.text.trim().toLowerCase() === lower)) {
+      currentLog.push({
+        id: `adv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: cleanText,
+        source: entry.source ?? 'typed',
+        createdAt: Date.now(),
+      });
+    }
+    existing[idx] = normalizeChore({
+      ...prev,
+      adviceLog: currentLog.slice(-50),
+      updatedAt: Date.now(),
+    });
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return existing[idx];
+  });
+}
+
+export async function removeChoreAdvice(choreId: string, adviceId: string): Promise<Chore | null> {
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    const nextLog = (prev.adviceLog ?? []).filter((a) => a.id !== adviceId);
+    existing[idx] = normalizeChore({
+      ...prev,
+      adviceLog: nextLog,
+      updatedAt: Date.now(),
+    });
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return existing[idx];
+  });
+}
+
+export async function addChorePendingLearning(
+  choreId: string,
+  learning: { text: string; reason: string; evidence?: string },
+): Promise<{ chore: Chore | null; added: boolean; suggestionId?: string }> {
+  const cleanText = (learning.text || '').trim().slice(0, 320);
+  if (!cleanText) return { chore: null, added: false };
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return { chore: null, added: false };
+    const prev = existing[idx];
+    const lower = cleanText.toLowerCase();
+    const alreadyInAdvice = (prev.adviceLog ?? []).some(
+      (a) => a.text.trim().toLowerCase() === lower,
+    );
+    const currentPending = Array.isArray(prev.pendingLearnings) ? [...prev.pendingLearnings] : [];
+    const alreadyPending = currentPending.find((p) => p.text.trim().toLowerCase() === lower);
+    if (alreadyInAdvice || alreadyPending) {
+      return { chore: prev, added: false, suggestionId: alreadyPending?.id };
+    }
+    const suggestionId = `lrn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    currentPending.push({
+      id: suggestionId,
+      text: cleanText,
+      reason: (learning.reason || 'Observed from your browser interactions.').trim().slice(0, 320),
+      ...(learning.evidence ? { evidence: learning.evidence.trim().slice(0, 240) } : {}),
+      createdAt: Date.now(),
+    });
+    existing[idx] = normalizeChore({
+      ...prev,
+      pendingLearnings: currentPending.slice(-15),
+      updatedAt: Date.now(),
+    });
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return { chore: existing[idx], added: true, suggestionId };
+  });
+}
+
+export async function approveChorePendingLearning(
+  choreId: string,
+  learningId: string,
+): Promise<Chore | null> {
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    const target = (prev.pendingLearnings ?? []).find((p) => p.id === learningId);
+    const remainingPending = (prev.pendingLearnings ?? []).filter((p) => p.id !== learningId);
+    const currentAdvice = Array.isArray(prev.adviceLog) ? [...prev.adviceLog] : [];
+    if (target) {
+      const lower = target.text.trim().toLowerCase();
+      if (!currentAdvice.some((a) => a.text.trim().toLowerCase() === lower)) {
+        currentAdvice.push({
+          id: `adv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text: target.text,
+          source: 'observed',
+          createdAt: Date.now(),
+        });
+      }
+    }
+    existing[idx] = normalizeChore({
+      ...prev,
+      adviceLog: currentAdvice.slice(-50),
+      pendingLearnings: remainingPending,
+      updatedAt: Date.now(),
+    });
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return existing[idx];
+  });
+}
+
+export async function dismissChorePendingLearning(
+  choreId: string,
+  learningId: string,
+): Promise<Chore | null> {
+  return await withKeyLock(CHORES_LOCK, async () => {
+    const existing = await listChores();
+    const idx = existing.findIndex((c) => c.id === choreId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    const remainingPending = (prev.pendingLearnings ?? []).filter((p) => p.id !== learningId);
+    existing[idx] = normalizeChore({
+      ...prev,
+      pendingLearnings: remainingPending,
+      updatedAt: Date.now(),
+    });
+    await chrome.storage.local.set({ [CHORES_STORAGE_KEY]: existing });
+    return existing[idx];
+  });
+}
+
 export function exportChoresJson(chores: Chore[]): string {
   return JSON.stringify(
     {
@@ -868,6 +1061,7 @@ export function exportChoresJson(chores: Chore[]): string {
         routine: c.routine,
         settings: c.settings,
         templateId: c.templateId,
+        adviceLog: c.adviceLog,
       })),
     },
     null,

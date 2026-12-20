@@ -93,7 +93,9 @@ import {
 } from './browser-extra';
 import { codeMode, codeScripts } from './code-mode';
 import { choreSaveRoutine } from './chore-save-routine';
+import { choreRecordLearning } from './chore-record-learning';
 import { chromeDiscover, chromeCall, permissionRequestPrompt } from './chrome-api';
+import { discoverChromeApis, invokeChromeApi } from '../chrome-bridge';
 
 /**
  * Map Chrome permission → tools it unlocks.
@@ -103,6 +105,7 @@ const TOOLS_BY_PERMISSION: Record<string, ToolRegistry> = {
     code_mode: codeMode,
     code_scripts: codeScripts,
     chore_save_routine: choreSaveRoutine,
+    chore_record_learning: choreRecordLearning,
     chrome_discover: chromeDiscover,
     chrome_call: chromeCall,
     permission_request: permissionRequestPrompt,
@@ -258,21 +261,25 @@ function isApiAvailable(perm: string): boolean {
  */
 const CORE_ALWAYS_TOOLS = new Set<string>([
   'code_mode',
-  'code_scripts',
   'chore_save_routine',
+  'chore_record_learning',
   'chrome_discover',
   'chrome_call',
-  'permission_request',
   'storage_get',
   'storage_set',
-  'opfs_read',
-  'opfs_write',
-  'opfs_list',
-  'artifact_create',
-  'ui_update',
-  'action_history',
-  'action_undo',
 ]);
+
+const ALWAYS_TOOL_SCOPE_PATTERNS: Record<string, RegExp> = {
+  code_scripts: /\b(?:code_scripts|saved\s+scripts?|saved\s+routines?|reusable\s+scripts?)\b/i,
+  permission_request: /\b(?:permission_request|request\s+(?:optional\s+)?permissions?|missing\s+permission)\b/i,
+  opfs_read: /\b(?:opfs|local\s+file|read\s+file)\b|opfs_/i,
+  opfs_write: /\b(?:opfs|write\s+file|save\s+file)\b|opfs_/i,
+  opfs_list: /\b(?:opfs|list\s+files?)\b|opfs_/i,
+  artifact_create: /\b(?:artifacts?|digest|report|summary|markdown|weekly\s+review|daily\s+review|save\s+note)\b|artifact_create/i,
+  ui_update: /\b(?:ui_update|dashboard|widget|dynamic\s+ui)\b/i,
+  action_history: /\b(?:action_history|action\s+history|undo\s+log)\b/i,
+  action_undo: /\b(?:action_undo|undo\s+(?:last|action))\b/i,
+};
 
 const TAB_LIST_SCOPE_RE =
   /\b(?:tabs?|pages?|urls?|windows?|tab\s*groups?|browsers?|domains?|articles?|browsing)\b|tab_/i;
@@ -373,6 +380,10 @@ function shouldIncludeToolInScopedSet(
   if (perm !== '__always__' && promptLower.includes(`chrome.${perm.toLowerCase()}`)) return true;
 
   if (perm === '__always__') {
+    const scopedRe = ALWAYS_TOOL_SCOPE_PATTERNS[toolName];
+    if (scopedRe) {
+      return scopedRe.test(promptLower);
+    }
     // Remaining __always__ tools are window_* tools
     return WINDOW_TOOLS_RE.test(promptLower);
   }
@@ -635,6 +646,56 @@ export async function buildToolSet(
                   closedTabsCount += requestedCount;
                 }
                 return res;
+              } catch (err: unknown) {
+                return {
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                };
+              }
+            }
+            if (toolName === 'chrome_call' && Array.isArray(options?.allowedPermissions)) {
+              const argRec =
+                args && typeof args === 'object' && !Array.isArray(args)
+                  ? (args as { api?: unknown; args?: unknown })
+                  : {};
+              try {
+                const res = await invokeChromeApi(
+                  String(argRec.api ?? ''),
+                  Array.isArray(argRec.args) ? argRec.args : [],
+                  {
+                    dryRun: Boolean(options?.dryRun),
+                    allowedPermissions: options.allowedPermissions,
+                  },
+                );
+                if (!res.ok && res.missingPermission) {
+                  return {
+                    ok: false,
+                    api: res.api,
+                    error: res.error,
+                    missingPermission: res.missingPermission,
+                    tier: res.tier,
+                    hint: 'You can call permission_request to present a one-click Grant button to the user.',
+                  };
+                }
+                return res;
+              } catch (err: unknown) {
+                return {
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                };
+              }
+            }
+            if (toolName === 'chrome_discover' && Array.isArray(options?.allowedPermissions)) {
+              const argRec =
+                args && typeof args === 'object' && !Array.isArray(args)
+                  ? (args as { namespace?: unknown; includeUngranted?: unknown })
+                  : {};
+              try {
+                return await discoverChromeApis({
+                  namespace: typeof argRec.namespace === 'string' ? argRec.namespace : undefined,
+                  includeUngranted: Boolean(argRec.includeUngranted),
+                  allowedPermissions: options.allowedPermissions,
+                });
               } catch (err: unknown) {
                 return {
                   ok: false,

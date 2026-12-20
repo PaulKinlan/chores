@@ -62,7 +62,7 @@ import {
   startServiceWorkerKeepalive,
 } from './lifecycle';
 import { sanitizeUntrustedText, wrapUntrustedBrowserData } from './security/untrusted';
-import { readStateValue } from './storage/state-keys';
+import { readStateValue, writeStateValue, resolveStateKey } from './storage/state-keys';
 import {
   setCurrentRunId,
   setCurrentChoreContext,
@@ -98,11 +98,21 @@ import {
   setRoutineSandboxValidator,
 } from './tools/chore-save-routine';
 import {
+  setActiveChoreIdForLearningTool,
+  setRecordLearningHandler,
+} from './tools/chore-record-learning';
+import {
   ACTIVE_UNDO_TOASTS_KEY,
   dismissUndoToastById,
   type ActiveUndoToast,
+  type SortSnapshot,
 } from './undo-toast';
-import { setChromeBridgeDryRun, getChromeBridgeDryRun } from './chrome-bridge';
+import {
+  setChromeBridgeDryRun,
+  getChromeBridgeDryRun,
+  setChromeBridgeAllowedPermissions,
+  getChromeBridgeAllowedPermissions,
+} from './chrome-bridge';
 import {
   CHORES_STORAGE_KEY,
   clearPendingPermissionAction,
@@ -114,6 +124,11 @@ import {
   deleteChore,
   setChoreEnabled,
   markChorePauseReminderState,
+  addChoreAdvice,
+  removeChoreAdvice,
+  addChorePendingLearning,
+  approveChorePendingLearning,
+  dismissChorePendingLearning,
   recordChoreRunResult,
   rollbackChoreRoutine,
   getChorePermissionStatus,
@@ -149,12 +164,23 @@ import {
   draftChoreFromDescription,
   compileChoreToRoutine,
   refineChoreWithFeedback,
+  discoverWorkflowsWithAI,
 } from './chore-ai';
+import {
+  analyzeBrowserPatterns,
+  deriveUndoLearningSuggestion,
+  extractDomainsFromText,
+  listInteractionSignals,
+  recordInteractionSignal,
+} from './chore-discovery';
 import { CHORE_GALLERY } from './chore-gallery';
 import { assembleDebugBundle } from './debug-bundle';
 
+const BOOT_SWEEP_ALARM = '__chores_boot_sweep';
+
 interface QueuedChoreRun {
   choreId: string;
+  choreOverride?: Chore;
   trigger: AuditEntry['trigger'];
   customUserMessage?: string;
   triggerEvent?: { at: number; source: string; payload: unknown };
@@ -174,7 +200,9 @@ async function validateRoutineInSandbox(chore: Chore, code: string): Promise<{ o
     dryRun: true,
   });
   const prevBridgeDryRun = getChromeBridgeDryRun();
+  const prevAllowedPerms = getChromeBridgeAllowedPermissions();
   setChromeBridgeDryRun(true);
+  setChromeBridgeAllowedPermissions(chore.permissions);
   try {
     const outcome = await executeCodeMode({
       code,
@@ -184,6 +212,7 @@ async function validateRoutineInSandbox(chore: Chore, code: string): Promise<{ o
         trigger: 'manual',
         dryRun: true,
         settings: chore.settings ?? {},
+        advice: (chore.adviceLog ?? []).map((a) => a.text),
         event: null,
         now: Date.now(),
       },
@@ -192,6 +221,7 @@ async function validateRoutineInSandbox(chore: Chore, code: string): Promise<{ o
       runContext: {
         runId: `validate_${Date.now()}`,
         tools: dryRunTools,
+        allowedPermissions: chore.permissions,
       },
     });
     if (!outcome.ok) {
@@ -205,6 +235,7 @@ async function validateRoutineInSandbox(chore: Chore, code: string): Promise<{ o
     };
   } finally {
     setChromeBridgeDryRun(prevBridgeDryRun);
+    setChromeBridgeAllowedPermissions(prevAllowedPerms);
   }
 }
 
@@ -214,6 +245,14 @@ setRoutineSandboxValidator(async ({ choreId, code }) => {
     return { ok: false, error: `Chore '${choreId}' not found.` };
   }
   return await validateRoutineInSandbox(targetChore, code);
+});
+
+setRecordLearningHandler(async ({ choreId, text, reason, evidence }) => {
+  const res = await addChorePendingLearning(choreId, { text, reason, evidence });
+  if (res.added) {
+    chrome.runtime.sendMessage({ type: 'chores-updated', choreId }).catch(() => {});
+  }
+  return { ok: Boolean(res.chore), suggestionId: res.suggestionId };
 });
 
 async function syncAllSchedules(forceReset = false): Promise<void> {
@@ -276,12 +315,23 @@ chrome.runtime.onStartup.addListener(async () => {
   await syncAllSchedules(false);
   await startEvents(handleDispatchedEvent, fastPathEventRunner).catch(() => {});
 
-  setTimeout(() => {
-    void runBootChores();
-  }, cooldownMs + 500);
+  // Use a durable MV3 alarm instead of setTimeout so boot chores still fire if SW suspends
+  try {
+    await chrome.alarms?.create(BOOT_SWEEP_ALARM, { when: Date.now() + cooldownMs + 500 });
+  } catch {
+    setTimeout(() => {
+      void runBootChores();
+    }, cooldownMs + 500);
+  }
 });
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
+  // 0. Durable boot sweep alarm (`__chores_boot_sweep`)
+  if (alarm.name === BOOT_SWEEP_ALARM) {
+    await runBootChores();
+    return;
+  }
+
   // 1. Timed auto-resume alarm (`chore-resume:<id>`)
   const resumeChoreId = parseChoreResumeAlarmName(alarm.name);
   if (resumeChoreId) {
@@ -332,6 +382,11 @@ chrome.alarms?.onAlarm?.addListener(async (alarm) => {
       (chore.pauseReminderDismissedAt && chore.pauseReminderDismissedAt >= chore.pausedAt)
     ) {
       await chrome.alarms.clear(alarm.name);
+      return;
+    }
+
+    const guardrailsCfg = await loadGuardrails();
+    if (!guardrailsCfg.pauseRemindersEnabled) {
       return;
     }
 
@@ -890,6 +945,217 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           actionHistory: actionHist,
         });
         sendResponse({ ok: true, bundle });
+      } else if (msgType === 'dry-run-chore-draft') {
+        const rawDraft = msg.chore as Partial<Chore> & { name: string };
+        if (!rawDraft || typeof rawDraft !== 'object') {
+          sendResponse({ ok: false, error: 'Missing draft chore payload' });
+          return;
+        }
+        const candidate = normalizeChore(rawDraft);
+        const entry = await executeChoreRun({
+          choreId: candidate.id,
+          choreOverride: candidate,
+          trigger: 'manual',
+          dryRun: true,
+          resolve: () => {},
+          reject: () => {},
+        });
+        sendResponse(entry);
+      } else if (msgType === 'get-chore-memory') {
+        const choreId = String(msg.choreId || '');
+        const memoryKey = `chore_${choreId.replace(/[^a-zA-Z0-9_]/g, '_')}_memory`;
+        const value = await readStateValue(memoryKey);
+        sendResponse({ ok: true, key: memoryKey, value });
+      } else if (msgType === 'update-chore-memory') {
+        const choreId = String(msg.choreId || '');
+        const memoryKey = `chore_${choreId.replace(/[^a-zA-Z0-9_]/g, '_')}_memory`;
+        if (msg.value === null || msg.value === undefined) {
+          const { fullKey } = resolveStateKey(memoryKey);
+          await chrome.storage.local.remove(fullKey);
+        } else {
+          await writeStateValue(memoryKey, msg.value);
+        }
+        sendResponse({ ok: true, key: memoryKey });
+      } else if (msgType === 'add-chore-advice') {
+        const choreId = String(msg.choreId || '');
+        const text = String(msg.text || '');
+        const source =
+          msg.source === 'voice' || msg.source === 'observed' ? msg.source : 'typed';
+        const updated = await addChoreAdvice(choreId, { text, source });
+        if (updated) {
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({ ok: Boolean(updated), chore: updated });
+      } else if (msgType === 'remove-chore-advice') {
+        const choreId = String(msg.choreId || '');
+        const adviceId = String(msg.adviceId || '');
+        const updated = await removeChoreAdvice(choreId, adviceId);
+        if (updated) {
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({ ok: Boolean(updated), chore: updated });
+      } else if (msgType === 'bake-advice-into-chore') {
+        const chore = await getChore(String(msg.choreId || ''));
+        if (!chore) {
+          sendResponse({ ok: false, error: 'Chore not found' });
+          return;
+        }
+        const pendingAdvice = (chore.adviceLog ?? []).filter((a) => !a.appliedToRoutine);
+        if (pendingAdvice.length === 0) {
+          sendResponse({ ok: false, error: 'No unbaked follow-on advice entries to apply.' });
+          return;
+        }
+        const combined = pendingAdvice.map((a, i) => `${i + 1}. ${a.text}`).join('\n');
+        const refined = await refineChoreWithFeedback(chore, combined, cfg);
+        let routineValidated = true;
+        if (refined.routineUpdated && refined.updatedChore.routine?.code?.trim()) {
+          const check = await validateRoutineInSandbox(
+            refined.updatedChore,
+            refined.updatedChore.routine.code,
+          );
+          if (!check.ok) {
+            routineValidated = false;
+            refined.updatedChore = normalizeChore({
+              ...refined.updatedChore,
+              routine: chore.routine,
+              previousRoutine: chore.previousRoutine,
+            });
+            refined.routineUpdated = false;
+          }
+        }
+        const bakedLog = (chore.adviceLog ?? []).map((a) => ({
+          ...a,
+          appliedToRoutine: true,
+        }));
+        const saved = await saveChore({
+          ...refined.updatedChore,
+          adviceLog: bakedLog,
+        });
+        chrome.runtime.sendMessage({ type: 'chores-updated', choreId: saved.id }).catch(() => {});
+        sendResponse({
+          ok: true,
+          chore: saved,
+          changeSummary: refined.changeSummary,
+          routineUpdated: refined.routineUpdated,
+          routineValidated,
+        });
+      } else if (msgType === 'approve-chore-learning') {
+        const choreId = String(msg.choreId || '');
+        const learningId = String(msg.learningId || '');
+        const updated = await approveChorePendingLearning(choreId, learningId);
+        if (updated) {
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({ ok: Boolean(updated), chore: updated });
+      } else if (msgType === 'dismiss-chore-learning') {
+        const choreId = String(msg.choreId || '');
+        const learningId = String(msg.learningId || '');
+        const updated = await dismissChorePendingLearning(choreId, learningId);
+        if (updated) {
+          chrome.runtime.sendMessage({ type: 'chores-updated', choreId: updated.id }).catch(() => {});
+        }
+        sendResponse({ ok: Boolean(updated), chore: updated });
+      } else if (msgType === 'analyze-browser-discovery') {
+        const useAi = Boolean(msg.useAi);
+        const existingChores = await listChores();
+        const permsObj = chrome.permissions?.getAll
+          ? await chrome.permissions.getAll().catch(() => ({ permissions: [] as string[] }))
+          : { permissions: [] as string[] };
+        const granted = new Set<string>(permsObj.permissions ?? []);
+
+        const [tabsRaw, groupsRaw, historyRaw, downloadsRaw, readingListRaw, signals] =
+          await Promise.all([
+            granted.has('tabs') && chrome.tabs?.query
+              ? chrome.tabs.query({}).catch(() => [])
+              : Promise.resolve([]),
+            granted.has('tabGroups') && chrome.tabGroups?.query
+              ? chrome.tabGroups.query({}).catch(() => [])
+              : Promise.resolve([]),
+            granted.has('history') && chrome.history?.search
+              ? chrome.history
+                  .search({ text: '', startTime: Date.now() - 7 * 24 * 60 * 60_000, maxResults: 150 })
+                  .catch(() => [])
+              : Promise.resolve([]),
+            granted.has('downloads') && chrome.downloads?.search
+              ? chrome.downloads.search({ state: 'complete', limit: 40 }).catch(() => [])
+              : Promise.resolve([]),
+            granted.has('readingList') && (chrome as unknown as { readingList?: { query?: (opts: object) => Promise<Array<{ hasBeenRead?: boolean }>> } }).readingList?.query
+              ? (chrome as unknown as { readingList: { query: (opts: object) => Promise<Array<{ hasBeenRead?: boolean }>> } }).readingList
+                  .query({})
+                  .catch(() => [])
+              : Promise.resolve([]),
+            listInteractionSignals(),
+          ]);
+
+        const choreMemoryById: Record<string, unknown> = {};
+        for (const c of existingChores) {
+          const memKey = `chore_${c.id.replace(/[^a-zA-Z0-9_]/g, '_')}_memory`;
+          const val = await readStateValue(memKey).catch(() => null);
+          if (val && typeof val === 'object') {
+            choreMemoryById[c.id] = val;
+          }
+        }
+
+        const report = analyzeBrowserPatterns({
+          tabs: tabsRaw.map((t) => {
+            const url = t.url || t.pendingUrl || '';
+            let domain = '';
+            try {
+              domain = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+            } catch {
+              // ignore
+            }
+            return {
+              id: t.id,
+              url,
+              title: t.title,
+              domain,
+              groupId: t.groupId,
+              pinned: t.pinned,
+              active: t.active,
+              audible: t.audible,
+              incognito: t.incognito,
+              lastAccessed: t.lastAccessed,
+            };
+          }),
+          groups: groupsRaw.map((g) => ({
+            id: g.id,
+            title: g.title,
+            color: g.color,
+          })),
+          history: historyRaw,
+          downloads: downloadsRaw,
+          unreadReadingListCount: Array.isArray(readingListRaw)
+            ? readingListRaw.filter((r) => !r?.hasBeenRead).length
+            : 0,
+          signals,
+          existingChores,
+          choreMemoryById,
+        });
+
+        let aiError: string | undefined;
+        if (useAi) {
+          if (!activeKey(cfg)) {
+            aiError = `No ${cfg.provider} API key configured. Showing 0-token local suggestions.`;
+          } else {
+            try {
+              const aiResult = await discoverWorkflowsWithAI(
+                report.distilledSummary,
+                existingChores,
+                cfg,
+              );
+              report.choreSuggestions = [...aiResult.choreSuggestions, ...report.choreSuggestions];
+              report.adviceSuggestions = [
+                ...aiResult.adviceSuggestions,
+                ...report.adviceSuggestions,
+              ];
+            } catch (err) {
+              aiError = err instanceof Error ? err.message : String(err);
+            }
+          }
+        }
+
+        sendResponse({ ok: true, report, ...(aiError ? { aiError } : {}) });
       } else if (msgType === 'get-chore-alarms') {
         const alarmMap: Record<string, number> = {};
         if (chrome.alarms?.getAll) {
@@ -934,10 +1200,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         );
         sendResponse({ ok: true, history });
       } else if (msgType === 'undo-action') {
-        sendResponse(await undoActionById(msg.actionId));
+        const recent = await listActionHistory(50);
+        const undoneTarget = recent.find((h) => h.id === msg.actionId);
+        const res = await undoActionById(msg.actionId);
+        if (res?.ok && undoneTarget?.choreId) {
+          void recordUndoLearningSignal(undoneTarget);
+        }
+        sendResponse(res);
       } else if (msgType === 'undo-chore-last-run') {
         const choreId = typeof msg.choreId === 'string' ? msg.choreId : undefined;
+        const recent = await listActionHistory(30, choreId);
+        const lastTarget = recent.find((h) => !h.undone);
         const journalRes = await undoLastRun(choreId);
+        if (journalRes?.ok && lastTarget?.choreId) {
+          void recordUndoLearningSignal(lastTarget);
+        }
         sendResponse(journalRes);
       } else if (msgType === 'action-toast-undo') {
         const stored = await chrome.storage.local.get([ACTIVE_UNDO_TOASTS_KEY, 'activeUndoToast']);
@@ -948,8 +1225,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             : [];
         const targetId = typeof msg.toastId === 'string' ? msg.toastId : stack[0]?.id;
         const targetToast = stack.find((t) => t.id === targetId) ?? stack[0];
-        const snapRes = await restoreTabSnapshot();
-        const journalRes = await undoLastRun(targetToast?.choreId);
+
+        // Use EITHER the tab snapshot OR the action journal — never double-revert both!
+        let snapRes: { ok: boolean; restoredTabs: number; error?: string } = {
+          ok: false,
+          restoredTabs: 0,
+        };
+        let journalRes: { ok: boolean; message?: string } = { ok: false };
+        if (targetToast?.snapshot) {
+          snapRes = await restoreTabSnapshot(targetToast.snapshot as SortSnapshot);
+        } else {
+          journalRes = await undoLastRun(targetToast?.choreId);
+        }
+
+        if ((snapRes.ok || journalRes.ok) && targetToast?.choreId) {
+          void recordUndoLearningSignal({
+            choreId: targetToast.choreId,
+            choreName: targetToast.choreName,
+            toolName: 'action_toast_undo',
+            label: targetToast.message,
+          });
+        }
+
         if (targetToast) {
           const remaining = dismissUndoToastById(stack, targetToast.id);
           if (remaining.length > 0) {
@@ -964,8 +1261,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               'activeUndoToast',
               'lastSortSnapshot',
             ]);
+            try {
+              await chrome.action.setBadgeText({ text: '' });
+              await chrome.action.setTitle({ title: chrome.runtime.getManifest().name });
+            } catch {
+              // ignore
+            }
           }
         }
+        chrome.runtime.sendMessage({ type: 'action-history-updated' }).catch(() => {});
         sendResponse({ ok: snapRes.ok || journalRes.ok, snapRes, journalRes });
       } else if (msgType === 'action-toast-dismiss') {
         const stored = await chrome.storage.local.get([ACTIVE_UNDO_TOASTS_KEY, 'activeUndoToast']);
@@ -1007,6 +1311,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           active: Boolean(meta),
           runId: meta?.runId || '',
           startedAt: meta?.startedAt || 0,
+          choreName: meta?.contextSummary?.actionLabel || status?.contextSummary?.actionLabel || '',
+          queueLength: runQueue.length,
           contextSummary: meta?.contextSummary || status?.contextSummary,
           status,
         });
@@ -1108,7 +1414,7 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
   const runToken = {};
   const abortController = new AbortController();
 
-  const chore = await getChore(req.choreId);
+  const chore = req.choreOverride ?? (await getChore(req.choreId));
   if (!chore) {
     return {
       runId,
@@ -1137,7 +1443,10 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
     startedAt,
     trigger: req.trigger,
     abortController,
+    contextSummary: { actionLabel: chore.name },
   });
+  const prevAllowedPerms = getChromeBridgeAllowedPermissions();
+  setChromeBridgeAllowedPermissions(chore.permissions);
   if (isDryRun) {
     setChromeBridgeDryRun(true);
   }
@@ -1367,6 +1676,7 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
     setActiveRunToolContext({
       runId,
       tools: scopedCodeModeTools,
+      allowedPermissions: chore.permissions,
       recordToolCall: (call) => toolCalls.push(call),
       signal: abortController.signal,
     });
@@ -1402,6 +1712,7 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
             trigger: req.trigger,
             dryRun: isDryRun,
             settings: chore.settings ?? {},
+            advice: (chore.adviceLog ?? []).map((a) => a.text),
             event: req.triggerEvent ?? null,
             now: Date.now(),
           },
@@ -1580,6 +1891,7 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
       ? ''
       : await buildRuntimeCodeModePrompt(scopedCodeModeTools);
     setActiveChoreIdForRoutineTool(chore.id);
+    setActiveChoreIdForLearningTool(chore.id);
     const memoryKeyName = `chore_${chore.id.replace(/[^a-zA-Z0-9_]/g, '_')}_memory`;
     const systemPromptParts = [
       chore.prompt,
@@ -1834,6 +2146,7 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
       executionMode: 'agent',
     });
   } finally {
+    setChromeBridgeAllowedPermissions(prevAllowedPerms);
     if (isDryRun) {
       setChromeBridgeDryRun(false);
     }
@@ -1841,6 +2154,7 @@ async function executeChoreRun(req: QueuedChoreRun): Promise<AuditEntry> {
     unregisterActiveRun(runToken);
     setCurrentChoreContext(null);
     setActiveChoreIdForRoutineTool(null);
+    setActiveChoreIdForLearningTool(null);
     void reconcileStaleRunStatus();
     clearActiveRunToolContext();
   }
@@ -1885,6 +2199,14 @@ async function composeChoreUserMessage(opts: {
   if (chore.settings && Object.keys(chore.settings).length > 0) {
     parts.push(
       `Current chore preferences:\n\`\`\`json\n${JSON.stringify(chore.settings, null, 2)}\n\`\`\``,
+    );
+  }
+
+  // Inject living follow-on advice log accumulated via voice, typing, or approved learnings
+  if (Array.isArray(chore.adviceLog) && chore.adviceLog.length > 0) {
+    const adviceLines = chore.adviceLog.map((a) => `- ${a.text}`).join('\n');
+    parts.push(
+      `## User Follow-on Advice & Standing Rules\nAlways follow these user-supplied standing rules (and if you create a Markdown artifact, briefly note any rule that shaped your output under "Applied Guidance"):\n${adviceLines}`,
     );
   }
 
@@ -2013,16 +2335,49 @@ async function composeChoreUserMessage(opts: {
   };
 }
 
-async function restoreTabSnapshot(): Promise<{ ok: boolean; restoredTabs: number; error?: string }> {
+async function recordUndoLearningSignal(action: {
+  choreId?: string;
+  choreName?: string;
+  toolName?: string;
+  label?: string;
+  detail?: string;
+}): Promise<void> {
   try {
-    const stored = await chrome.storage.local.get(['activeUndoToast', 'lastSortSnapshot']);
+    const prior = await listInteractionSignals();
+    const domains = extractDomainsFromText(`${action.label || ''} ${action.detail || ''}`);
+    await recordInteractionSignal({
+      kind: 'chore-undo',
+      choreId: action.choreId,
+      choreName: action.choreName,
+      toolName: action.toolName,
+      label: action.label,
+      domains,
+    });
+    const suggestion = deriveUndoLearningSuggestion(action, prior);
+    if (suggestion && action.choreId) {
+      const added = await addChorePendingLearning(action.choreId, suggestion);
+      if (added.added) {
+        chrome.runtime.sendMessage({ type: 'chores-updated', choreId: action.choreId }).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort passive learning must never break undo
+  }
+}
+
+async function restoreTabSnapshot(explicitSnapshot?: SortSnapshot): Promise<{ ok: boolean; restoredTabs: number; error?: string }> {
+  try {
     type TabGroupColor = chrome.tabGroups.Color;
     interface StoredSnapshot {
       tabs?: Array<{ id: number; groupId: number; index: number; windowId: number }>;
       groups?: Array<{ id: number; title?: string; color?: TabGroupColor; collapsed?: boolean }>;
     }
-    const toast = stored.activeUndoToast as { snapshot?: StoredSnapshot } | undefined;
-    const snapshot = (toast?.snapshot || stored.lastSortSnapshot) as StoredSnapshot | undefined;
+    let snapshot: StoredSnapshot | undefined = explicitSnapshot as StoredSnapshot | undefined;
+    if (!snapshot) {
+      const stored = await chrome.storage.local.get(['activeUndoToast', 'lastSortSnapshot']);
+      const toast = stored.activeUndoToast as { snapshot?: StoredSnapshot } | undefined;
+      snapshot = (toast?.snapshot || stored.lastSortSnapshot) as StoredSnapshot | undefined;
+    }
 
     if (!snapshot || !Array.isArray(snapshot.tabs)) {
       return { ok: false, restoredTabs: 0, error: 'No sort snapshot found to restore' };

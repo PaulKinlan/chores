@@ -273,19 +273,19 @@ let currentLiveStatus: RunLiveStatus = {
 const printedLogIds = new Set<string>();
 
 const CHANNEL_ICONS: Record<AgentLogChannel, string> = {
-  'run-start': '🚀',
-  'system-prompt': '📋',
-  'user-prompt': '💬',
-  'step-start': '🔄',
-  'request': '📡',
-  'messages': '📨',
-  'reasoning': '🧠',
-  'assistant': '✍️',
-  'tool-call': '🔧',
-  'tool-result': '✅',
-  'usage': '📊',
-  'run-complete': '🏁',
-  'error': '❌',
+  'run-start': '[START]',
+  'system-prompt': '[SYS]',
+  'user-prompt': '[USR]',
+  'step-start': '[STEP]',
+  'request': '[REQ]',
+  'messages': '[MSG]',
+  'reasoning': '[THINK]',
+  'assistant': '[AI]',
+  'tool-call': '[TOOL]',
+  'tool-result': '[OK]',
+  'usage': '[TOK]',
+  'run-complete': '[DONE]',
+  'error': '[ERR]',
 };
 
 const CHANNEL_COLORS: Record<AgentLogChannel, { badgeBg: string; badgeColor: string; titleColor: string }> = {
@@ -317,7 +317,7 @@ export function printAgentLogToConsole(event: AgentLogEvent, sourcePrefix = '[pi
     for (const id of arr.slice(1000)) printedLogIds.add(id);
   }
 
-  const icon = CHANNEL_ICONS[event.channel] || 'ℹ️';
+  const icon = CHANNEL_ICONS[event.channel] || '[INFO]';
   const colors = CHANNEL_COLORS[event.channel] || { badgeBg: '#475569', badgeColor: '#fff', titleColor: '#94a3b8' };
   const stepLabel = event.step !== undefined ? ` [step ${event.step + 1}]` : '';
 

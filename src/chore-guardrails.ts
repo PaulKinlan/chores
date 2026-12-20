@@ -20,12 +20,15 @@ export interface GuardrailSettings {
   maxAutoCloseTabs: number;
   /** Number of consecutive automatic failures before a chore is auto-paused (`0` = disabled). */
   maxConsecutiveErrors: number;
+  /** Send a proactive reminder when a paused scheduled chore misses a run. */
+  pauseRemindersEnabled: boolean;
 }
 
 export const DEFAULT_GUARDRAILS: GuardrailSettings = {
   dailyBudgetUsd: 1.0,
   maxAutoCloseTabs: 15,
   maxConsecutiveErrors: 4,
+  pauseRemindersEnabled: true,
 };
 
 export function normalizeGuardrails(raw?: unknown): GuardrailSettings {
@@ -49,10 +52,16 @@ export function normalizeGuardrails(raw?: unknown): GuardrailSettings {
       ? Math.max(0, Math.min(50, Math.round(rec.maxConsecutiveErrors)))
       : DEFAULT_GUARDRAILS.maxConsecutiveErrors;
 
+  const pauseRemindersEnabled =
+    typeof rec.pauseRemindersEnabled === 'boolean'
+      ? rec.pauseRemindersEnabled
+      : DEFAULT_GUARDRAILS.pauseRemindersEnabled;
+
   return {
     dailyBudgetUsd,
     maxAutoCloseTabs,
     maxConsecutiveErrors,
+    pauseRemindersEnabled,
   };
 }
 

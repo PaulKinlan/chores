@@ -31,6 +31,7 @@ export interface CodeSession {
   maxToolCalls: number;
   toolCallsCount: number;
   tools: ToolRegistry;
+  allowedPermissions?: string[];
   recordToolCall?: (call: AuditToolCall) => void;
   readCache?: Map<string, Promise<unknown>>;
   signal?: AbortSignal;
@@ -41,6 +42,7 @@ const activeSessions = new Map<string, CodeSession>();
 export interface ActiveRunToolContext {
   runId: string;
   tools: ToolRegistry;
+  allowedPermissions?: string[];
   recordToolCall?: (call: AuditToolCall) => void;
   signal?: AbortSignal;
 }
@@ -412,7 +414,10 @@ export async function handleCodeModeChromeCall(msg: any): Promise<{
   );
 
   try {
-    const res = await invokeChromeApi(api, args, { runId: session.runId });
+    const res = await invokeChromeApi(api, args, {
+      runId: session.runId,
+      allowedPermissions: session.allowedPermissions,
+    });
     const durationMs = Date.now() - callStarted;
 
     if (res.ok) {
@@ -681,6 +686,7 @@ export async function executeCodeMode(
     maxToolCalls,
     toolCallsCount: 0,
     tools: filteredTools,
+    allowedPermissions: effectiveContext?.allowedPermissions,
     recordToolCall: effectiveContext?.recordToolCall,
     signal: effectiveSignal,
   };

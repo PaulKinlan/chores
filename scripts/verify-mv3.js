@@ -34,6 +34,9 @@ export const CHORES_EMOJI_CHECK_FILES = [
   'src/chore-gallery.ts',
   'src/chore-ai.ts',
   'src/chore-input.ts',
+  'src/chore-discovery.ts',
+  'src/debug-bundle.ts',
+  'src/logger.ts',
   'src/background.ts',
 ];
 

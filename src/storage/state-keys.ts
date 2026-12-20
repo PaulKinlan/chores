@@ -35,12 +35,20 @@ export const RESERVED_SYSTEM_KEYS = new Set<string>([
   '__pib_sw_heartbeat',
   '__pib_active_view',
   'activeUndoToast',
+  'activeUndoToasts',
   'lastSortSnapshot',
+  '__chores_list',
+  '__chores_guardrails',
+  '__chores_pending_perm_action',
+  '__chores_last_scheduled_map',
+  '__chores_seeded_v1',
+  '__chores_workspace_nav',
+  '__chores_interaction_signals',
 ]);
 
 /**
  * Returns true if the given key targets a reserved internal extension key
- * (either explicitly listed in RESERVED_SYSTEM_KEYS or using the internal `__pib_` prefix).
+ * (explicitly listed in RESERVED_SYSTEM_KEYS or using internal `__pib_` / `__chores_` prefixes).
  */
 export function isReservedKey(rawKey?: string): boolean {
   const trimmed = (rawKey ?? '').trim();
@@ -54,7 +62,9 @@ export function isReservedKey(rawKey?: string): boolean {
     RESERVED_SYSTEM_KEYS.has(trimmed) ||
     RESERVED_SYSTEM_KEYS.has(stripped) ||
     trimmed.startsWith('__pib_') ||
-    stripped.startsWith('__pib_')
+    stripped.startsWith('__pib_') ||
+    trimmed.startsWith('__chores_') ||
+    stripped.startsWith('__chores_')
   );
 }
 
@@ -96,7 +106,7 @@ export function resolveStateKey(rawKey?: string): ResolvedStateKey {
  */
 export async function readStateValue(rawKey?: string): Promise<unknown> {
   const { shortKey, fullKey, isReserved } = resolveStateKey(rawKey);
-  if (shortKey.startsWith('__pib_')) {
+  if (shortKey.startsWith('__pib_') || shortKey.startsWith('__chores_')) {
     return null;
   }
   const keysToFetch = isReserved ? [fullKey] : Array.from(new Set([fullKey, shortKey]));
@@ -117,7 +127,7 @@ export async function readStateValue(rawKey?: string): Promise<unknown> {
  */
 export async function writeStateValue(rawKey: string, value: unknown): Promise<WriteStateResult> {
   const { shortKey, fullKey } = resolveStateKey(rawKey);
-  if (shortKey.startsWith('__pib_')) {
+  if (shortKey.startsWith('__pib_') || shortKey.startsWith('__chores_')) {
     throw new Error(`Refused to write reserved internal extension key "${shortKey}"`);
   }
   let hadPrevious = false;

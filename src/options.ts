@@ -44,12 +44,14 @@ interface GuardrailSettings {
   dailyBudgetUsd: number;
   maxAutoCloseTabs: number;
   maxConsecutiveErrors: number;
+  pauseRemindersEnabled: boolean;
 }
 
 const DEFAULT_GUARDRAILS: GuardrailSettings = {
   dailyBudgetUsd: 1.0,
   maxAutoCloseTabs: 15,
   maxConsecutiveErrors: 4,
+  pauseRemindersEnabled: true,
 };
 
 function normalizeGuardrailSettings(raw: unknown): GuardrailSettings {
@@ -70,6 +72,10 @@ function normalizeGuardrailSettings(raw: unknown): GuardrailSettings {
       Number.isFinite(rawMaxErrors) && rawMaxErrors >= 1
         ? Math.floor(rawMaxErrors)
         : DEFAULT_GUARDRAILS.maxConsecutiveErrors,
+    pauseRemindersEnabled:
+      typeof src.pauseRemindersEnabled === 'boolean'
+        ? src.pauseRemindersEnabled
+        : DEFAULT_GUARDRAILS.pauseRemindersEnabled,
   };
 }
 
@@ -494,16 +500,19 @@ function renderGuardrails(): void {
   const budgetInput = $('dailyBudgetUsd') as HTMLInputElement | null;
   const maxTabsInput = $('maxAutoCloseTabs') as HTMLInputElement | null;
   const maxErrorsInput = $('maxConsecutiveErrors') as HTMLInputElement | null;
+  const remindersInput = $('pauseRemindersEnabled') as HTMLInputElement | null;
 
   if (budgetInput) budgetInput.value = String(currentGuardrails.dailyBudgetUsd);
   if (maxTabsInput) maxTabsInput.value = String(currentGuardrails.maxAutoCloseTabs);
   if (maxErrorsInput) maxErrorsInput.value = String(currentGuardrails.maxConsecutiveErrors);
+  if (remindersInput) remindersInput.checked = currentGuardrails.pauseRemindersEnabled;
 }
 
 function collectGuardrails(): GuardrailSettings {
   const budgetInput = $('dailyBudgetUsd') as HTMLInputElement | null;
   const maxTabsInput = $('maxAutoCloseTabs') as HTMLInputElement | null;
   const maxErrorsInput = $('maxConsecutiveErrors') as HTMLInputElement | null;
+  const remindersInput = $('pauseRemindersEnabled') as HTMLInputElement | null;
 
   return normalizeGuardrailSettings({
     dailyBudgetUsd: budgetInput ? Number(budgetInput.value) : currentGuardrails.dailyBudgetUsd,
@@ -511,6 +520,9 @@ function collectGuardrails(): GuardrailSettings {
     maxConsecutiveErrors: maxErrorsInput
       ? Number(maxErrorsInput.value)
       : currentGuardrails.maxConsecutiveErrors,
+    pauseRemindersEnabled: remindersInput
+      ? remindersInput.checked
+      : currentGuardrails.pauseRemindersEnabled,
   });
 }
 

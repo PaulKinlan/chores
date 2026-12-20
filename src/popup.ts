@@ -23,14 +23,17 @@ import {
   type PausedScheduleNotice,
 } from './chore-scheduler';
 import {
+  computeTomorrowMorningMs,
+  escapeHtml,
   formatNextRunLabel,
+  formatResumeLabel,
   normalizeDryRunActions,
+  relativeTime,
   resolveActiveUndoToasts,
   type DryRunActionItem,
 } from './ui-format';
 import {
   ACTIVE_UNDO_TOASTS_KEY,
-  dismissUndoToastById,
   type ActiveUndoToast,
 } from './undo-toast';
 import {
@@ -42,6 +45,7 @@ import {
 import {
   MAX_CHORE_IMAGES,
   VoiceDictationController,
+  checkMicrophonePermissionState,
   extractImageFilesFromClipboard,
   formatBytesCompact,
   isVoiceDictationSupported,
@@ -67,7 +71,12 @@ let feedbackOpenChoreId: string | null = null;
 let feedbackDraftByChoreId = new Map<string, string>();
 let pendingRefinementByChoreId = new Map<
   string,
-  { updatedChore: Chore; changeSummary: string; routineUpdated: boolean }
+  {
+    updatedChore: Chore;
+    changeSummary: string;
+    routineUpdated: boolean;
+    dryRunPreview?: DryRunPreviewState;
+  }
 >();
 let cardVoiceController: VoiceDictationController | null = null;
 let pendingDraft: ChoreDraft | null = null;
@@ -81,26 +90,6 @@ function $(id: string): HTMLElement {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing element #${id}`);
   return el;
-}
-
-function escapeHtml(text: string): string {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function relativeTime(ts?: number): string {
-  if (!ts) return 'Never run';
-  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.round(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.round(diffHr / 24)}d ago`;
 }
 
 let toastTimer: number | null = null;
@@ -183,26 +172,6 @@ async function refreshUndoBanner(): Promise<void> {
   }
 }
 
-async function advanceUndoToastStack(dismissedId: string, clearBadgeIfEmpty: boolean): Promise<void> {
-  const remaining = dismissUndoToastById(activeUndoStack, dismissedId);
-  if (remaining.length > 0) {
-    const nextTop = remaining[0];
-    const patch: Record<string, unknown> = {
-      [ACTIVE_UNDO_TOASTS_KEY]: remaining,
-      activeUndoToast: nextTop,
-    };
-    if (nextTop.snapshot) {
-      patch.lastSortSnapshot = nextTop.snapshot;
-    }
-    await chrome.storage.local.set(patch);
-  } else {
-    await chrome.storage.local.remove(ACTIVE_UNDO_TOASTS_KEY);
-    if (clearBadgeIfEmpty) {
-      await sendBg({ type: 'action-toast-dismiss' });
-    }
-  }
-}
-
 async function refreshChoreAlarms(): Promise<void> {
   nextRunById = new Map();
   try {
@@ -220,35 +189,42 @@ async function refreshChoreAlarms(): Promise<void> {
   }
 }
 
+function applyLiveRunStatus(status?: { active?: boolean; statusText?: string; step?: number; contextSummary?: { actionLabel?: string } }, choreName?: string, queueLength = 0): void {
+  const banner = $('running-banner');
+  if (status?.active) {
+    const name = choreName || status.contextSummary?.actionLabel || '';
+    const detail = status.statusText || 'Running chore...';
+    const prefix = name && !detail.includes(name) ? `${name}: ` : '';
+    const queueSuffix = queueLength > 0 ? ` (+${queueLength} queued)` : '';
+    $('running-banner-text').textContent = `${prefix}${detail}${queueSuffix}`;
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
 async function refreshRunningStatus(): Promise<void> {
   try {
-    const res = await sendBg<{ active: boolean; status?: { stepLabel?: string; lastTitle?: string } }>({
+    const res = await sendBg<{
+      active: boolean;
+      choreName?: string;
+      queueLength?: number;
+      status?: { active?: boolean; statusText?: string; step?: number; contextSummary?: { actionLabel?: string } };
+    }>({
       type: 'get-run-status',
     });
-    const banner = $('running-banner');
     if (res?.active) {
-      const label = res.status?.stepLabel || res.status?.lastTitle || 'Running chore...';
-      $('running-banner-text').textContent = label;
-      banner.classList.remove('hidden');
+      applyLiveRunStatus(
+        { ...(res.status ?? {}), active: true },
+        res.choreName,
+        res.queueLength ?? 0,
+      );
     } else {
-      banner.classList.add('hidden');
+      applyLiveRunStatus({ active: false });
     }
   } catch {
     // ignore
   }
-}
-
-function computeTomorrowMorningMs(now = Date.now()): number {
-  const d = new Date(now);
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 0, 0, 0);
-  return d.getTime();
-}
-
-function formatResumeLabel(resumeAt?: number): string | null {
-  if (!resumeAt || resumeAt <= Date.now()) return null;
-  const label = formatNextRunLabel(resumeAt);
-  return label ? label.replace(/^Next\s+/i, 'Resumes ') : null;
 }
 
 function renderPausedReminderBanner(): void {
@@ -333,6 +309,8 @@ function renderChoresList(): void {
       const dryPreview = dryRunPreviewById.get(chore.id);
       const isFeedbackOpen = feedbackOpenChoreId === chore.id;
       const pendingRefine = pendingRefinementByChoreId.get(chore.id);
+      const adviceCount = chore.adviceLog?.length ?? 0;
+      const topLearning = chore.pendingLearnings?.[0];
       const choreExt = chore as Chore & {
         autoPausedReason?: string;
         consecutiveErrors?: number;
@@ -342,6 +320,19 @@ function renderChoresList(): void {
 
       const autoPauseBannerHtml = autoPausedReason
         ? `<div class="chore-autopause-banner" role="status">${renderChoreIconSvg('shield', 13)}<div><strong>Auto-paused:</strong> ${escapeHtml(autoPausedReason)}</div></div>`
+        : '';
+
+      const learningBannerHtml = topLearning
+        ? `<div class="learning-suggestion-card" role="status">
+            <div class="learning-suggestion-body">
+              <strong>Learned from your browser:</strong> ${escapeHtml(topLearning.text)}
+              ${topLearning.reason ? `<div class="field-hint">${escapeHtml(topLearning.reason)}</div>` : ''}
+            </div>
+            <div class="chore-actions-right">
+              <button type="button" class="btn btn-primary btn-xs btn-approve-learning" data-id="${escapeHtml(chore.id)}" data-learning-id="${escapeHtml(topLearning.id)}">Add Rule</button>
+              <button type="button" class="btn btn-xs btn-dismiss-learning" data-id="${escapeHtml(chore.id)}" data-learning-id="${escapeHtml(topLearning.id)}">Dismiss</button>
+            </div>
+          </div>`
         : '';
 
       const showSnoozeChips =
@@ -366,22 +357,29 @@ function renderChoresList(): void {
                 type="text"
                 class="input inline-feedback-input"
                 data-id="${escapeHtml(chore.id)}"
-                placeholder="Tell AI how to adjust this chore (e.g. Don't group jetski tabs ever)"
+                placeholder="Type or speak advice (e.g. Don't group jetski tabs ever)"
                 value="${escapeHtml(feedbackDraftByChoreId.get(chore.id) || '')}"
               />
               <button type="button" class="btn btn-xs btn-icon btn-card-mic" data-id="${escapeHtml(chore.id)}" title="Speak feedback into microphone" aria-label="Speak feedback">
                 ${renderUiIcon('mic', 13)}
               </button>
-              <button type="submit" class="btn btn-primary btn-xs btn-card-refine" data-id="${escapeHtml(chore.id)}">
-                ${renderUiIcon('sparkles', 12)} Update
-              </button>
             </form>
+            <div class="chore-actions-right" style="justify-content:space-between">
+              <button type="button" class="btn btn-xs btn-card-add-advice" data-id="${escapeHtml(chore.id)}" title="Instantly save as a standing rule at 0 tokens (no API key needed)">
+                ${renderUiIcon('plus', 12)} Save Rule (0-token)
+              </button>
+              <button type="button" class="btn btn-primary btn-xs btn-card-refine" data-id="${escapeHtml(chore.id)}" title="Use AI to rewrite instructions & update 0-token script">
+                ${renderUiIcon('sparkles', 12)} Rewrite with AI
+              </button>
+            </div>
             <div class="voice-status-bar hidden card-voice-status" data-id="${escapeHtml(chore.id)}"></div>
             ${
               pendingRefine
-                ? `<div class="chore-last-run status-dryrun" style="margin-top:6px">
+                ? `<div class="chore-last-run status-dryrun" style="margin-top:4px">
                     <strong>Proposed update:</strong> ${escapeHtml(pendingRefine.changeSummary)}
+                    ${pendingRefine.dryRunPreview ? renderDryRunPreviewBox(pendingRefine.dryRunPreview) : ''}
                     <div class="chore-actions-right" style="margin-top:6px">
+                      <button type="button" class="btn btn-soft btn-xs btn-preview-refine-dryrun" data-id="${escapeHtml(chore.id)}">${renderUiIcon('flask', 12)} Preview Dry Run</button>
                       <button type="button" class="btn btn-primary btn-xs btn-apply-refine" data-id="${escapeHtml(chore.id)}">Save Changes</button>
                       <button type="button" class="btn btn-xs btn-discard-refine" data-id="${escapeHtml(chore.id)}">Discard</button>
                     </div>
@@ -419,6 +417,7 @@ function renderChoresList(): void {
             ${nextRunLabel ? `<span class="pill pill-next">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(nextRunLabel)}</span>` : ''}
             ${resumeLabel ? `<span class="pill pill-warn">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(resumeLabel)}</span>` : ''}
             ${isRoutine ? `<span class="pill pill-success">${renderUiIcon('bolt', 12)} ${chore.routine?.fallbackToAgent !== false ? '0-token + AI' : '0-token'}</span>` : ''}
+            ${adviceCount > 0 ? `<span class="pill pill-accent">${adviceCount} rule${adviceCount === 1 ? '' : 's'}</span>` : ''}
             ${autoPausedReason ? `<span class="pill pill-danger">Auto-paused</span>` : ''}
             ${
               missingPerms.length > 0
@@ -427,6 +426,7 @@ function renderChoresList(): void {
             }
           </div>
           ${autoPauseBannerHtml}
+          ${learningBannerHtml}
           ${snoozeBarHtml}
           ${feedbackBoxHtml}
           ${lastRunHtml}
@@ -562,8 +562,16 @@ function renderChoresList(): void {
       micBtn.title = 'Voice dictation unavailable in this browser';
       return;
     }
-    micBtn.addEventListener('click', () => {
+    micBtn.addEventListener('click', async () => {
       const id = micBtn.dataset.id!;
+      const permState = await checkMicrophonePermissionState();
+      if (permState === 'prompt') {
+        showToast('Opening tab to allow microphone once...');
+        await chrome.tabs.create({
+          url: chrome.runtime.getURL(`dist/sidepanel.html#mic-setup`),
+        });
+        return;
+      }
       const input = container.querySelector<HTMLInputElement>(
         `.inline-feedback-input[data-id="${CSS.escape(id)}"]`,
       );
@@ -619,47 +627,145 @@ function renderChoresList(): void {
     });
   });
 
+  const triggerRefine = async (id: string, feedback: string, btn: HTMLButtonElement) => {
+    cardVoiceController?.stop();
+    const trimmed = feedback.trim();
+    if (!trimmed) {
+      showToast('Type or speak feedback first.');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Updating...';
+    try {
+      const res = await sendBg<{
+        ok: boolean;
+        updatedChore?: Chore;
+        changeSummary?: string;
+        routineUpdated?: boolean;
+        error?: string;
+      }>({
+        type: 'refine-chore',
+        choreId: id,
+        feedback: trimmed,
+      });
+      if (!res?.ok || !res.updatedChore) {
+        throw new Error(res?.error || 'Could not apply feedback');
+      }
+      pendingRefinementByChoreId.set(id, {
+        updatedChore: res.updatedChore,
+        changeSummary: res.changeSummary || 'Updated chore instructions.',
+        routineUpdated: Boolean(res.routineUpdated),
+      });
+      renderChoresList();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `${renderUiIcon('sparkles', 12)} Rewrite with AI`;
+    }
+  };
+
   container.querySelectorAll<HTMLFormElement>('.inline-feedback-form').forEach((form) => {
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      cardVoiceController?.stop();
       const id = form.dataset.id!;
+      const box = form.closest('.inline-feedback-box');
       const input = form.querySelector<HTMLInputElement>('.inline-feedback-input');
-      const feedback = (input?.value || '').trim();
-      if (!feedback) {
-        showToast('Type or speak feedback first.');
+      const btn = box?.querySelector<HTMLButtonElement>('.btn-card-refine');
+      if (btn) {
+        await triggerRefine(id, input?.value || '', btn);
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.btn-card-refine').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id!;
+      const input = container.querySelector<HTMLInputElement>(
+        `.inline-feedback-input[data-id="${CSS.escape(id)}"]`,
+      );
+      await triggerRefine(id, input?.value || '', btn);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.btn-card-add-advice').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id!;
+      const wasVoice = Boolean(cardVoiceController?.isListening());
+      cardVoiceController?.stop();
+      const input = container.querySelector<HTMLInputElement>(
+        `.inline-feedback-input[data-id="${CSS.escape(id)}"]`,
+      );
+      const text = (input?.value || '').trim();
+      if (!text) {
+        showToast('Type or speak a standing rule first.');
         return;
       }
-      const btn = form.querySelector<HTMLButtonElement>('.btn-card-refine')!;
       btn.disabled = true;
-      btn.textContent = 'Updating...';
       try {
-        const res = await sendBg<{
-          ok: boolean;
-          updatedChore?: Chore;
-          changeSummary?: string;
-          routineUpdated?: boolean;
-          error?: string;
-        }>({
-          type: 'refine-chore',
+        const res = await sendBg<{ ok: boolean }>({
+          type: 'add-chore-advice',
           choreId: id,
-          feedback,
+          text,
+          source: wasVoice ? 'voice' : 'typed',
         });
-        if (!res?.ok || !res.updatedChore) {
-          throw new Error(res?.error || 'Could not apply feedback');
-        }
-        pendingRefinementByChoreId.set(id, {
-          updatedChore: res.updatedChore,
-          changeSummary: res.changeSummary || 'Updated chore instructions.',
-          routineUpdated: Boolean(res.routineUpdated),
+        if (!res?.ok) throw new Error('Could not save rule');
+        feedbackDraftByChoreId.delete(id);
+        feedbackOpenChoreId = null;
+        showToast('Added standing rule (0 tokens)!');
+        await loadChores();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.btn-preview-refine-dryrun').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id!;
+      const pending = pendingRefinementByChoreId.get(id);
+      if (!pending) return;
+      btn.disabled = true;
+      btn.textContent = 'Simulating...';
+      try {
+        const entry = await sendBg<AuditEntry>({
+          type: 'dry-run-chore-draft',
+          chore: pending.updatedChore,
         });
+        const actions = normalizeDryRunActions(
+          (entry as (AuditEntry & { dryRunActions?: unknown }) | undefined)?.dryRunActions,
+        );
+        pending.dryRunPreview = {
+          summary: entry?.summary || 'Dry-run simulation complete.',
+          actions,
+        };
         renderChoresList();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
       } finally {
         btn.disabled = false;
-        btn.innerHTML = `${renderUiIcon('sparkles', 12)} Update`;
       }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.btn-approve-learning').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id!;
+      const learningId = btn.dataset.learningId!;
+      await sendBg({ type: 'approve-chore-learning', choreId: id, learningId });
+      showToast('Added learned rule to chore advice!');
+      await loadChores();
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.btn-dismiss-learning').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id!;
+      const learningId = btn.dataset.learningId!;
+      await sendBg({ type: 'dismiss-chore-learning', choreId: id, learningId });
+      await loadChores();
     });
   });
 
@@ -1042,21 +1148,20 @@ async function init(): Promise<void> {
 
   $('btn-undo-banner').addEventListener('click', async () => {
     const top = activeUndoStack[0];
-    const res = await sendBg<{ ok: boolean }>({ type: 'action-toast-undo' });
-    if (top) {
-      await advanceUndoToastStack(top.id, false);
-    }
+    const res = await sendBg<{ ok: boolean }>({
+      type: 'action-toast-undo',
+      ...(top?.id ? { toastId: top.id } : {}),
+    });
     showToast(res?.ok ? 'Reverted last chore actions' : 'Nothing to undo');
     await Promise.all([refreshUndoBanner(), loadActivity()]);
   });
 
   $('btn-dismiss-banner').addEventListener('click', async () => {
     const top = activeUndoStack[0];
-    if (top) {
-      await advanceUndoToastStack(top.id, true);
-    } else {
-      await sendBg({ type: 'action-toast-dismiss' });
-    }
+    await sendBg({
+      type: 'action-toast-dismiss',
+      ...(top?.id ? { toastId: top.id } : {}),
+    });
     await refreshUndoBanner();
   });
 
@@ -1149,7 +1254,15 @@ async function init(): Promise<void> {
         });
       },
     });
-    quickMicBtn.addEventListener('click', () => {
+    quickMicBtn.addEventListener('click', async () => {
+      const permState = await checkMicrophonePermissionState();
+      if (permState === 'prompt') {
+        showToast('Opening tab to allow microphone once...');
+        await chrome.tabs.create({
+          url: chrome.runtime.getURL('dist/sidepanel.html#mic-setup'),
+        });
+        return;
+      }
       updateQuickVoiceStatus({ visible: false });
       quickVoiceController?.toggle();
     });
@@ -1219,6 +1332,8 @@ async function init(): Promise<void> {
       if (currentTab === 'activity') {
         void loadActivity();
       }
+    } else if (msg?.type === 'agent-log' && msg.status) {
+      applyLiveRunStatus(msg.status);
     }
   });
   chrome.permissions?.onAdded?.addListener(() => void loadChores());

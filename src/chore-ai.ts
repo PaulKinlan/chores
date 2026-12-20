@@ -620,3 +620,142 @@ Your job:
 
   return applyRefinedChorePatch(chore, ai);
 }
+
+const WorkflowDiscoveryResponseSchema = obj({
+  choreSuggestions: arr(
+    obj({
+      title: str(),
+      reason: str(),
+      evidence: opt(str()),
+      name: str(),
+      icon: oneOf(CHORE_ICON_IDS),
+      category: oneOf(['tabs', 'bookmarks', 'digests', 'downloads', 'workflow', 'custom'] as const),
+      description: str(),
+      prompt: str(),
+      permissions: arr(str()),
+      schedule: obj({
+        kind: oneOf(['manual', 'interval', 'daily', 'weekly'] as const),
+        intervalMinutes: opt(num()),
+        timeOfDay: opt(str()),
+        daysOfWeek: opt(arr(num())),
+        waitForIdle: opt(bool()),
+      }),
+    }),
+  ),
+  adviceSuggestions: opt(
+    arr(
+      obj({
+        choreName: str(),
+        text: str(),
+        reason: str(),
+      }),
+    ),
+  ),
+});
+
+/**
+ * Enriches browser habit discovery using ONLY a distilled, privacy-safe summary
+ * (domain counts, group titles, download count, undo friction — never raw page content)
+ * to propose personalized new workflows and self-learning improvements for existing chores.
+ */
+export async function discoverWorkflowsWithAI(
+  distilledSummary: {
+    openTabs: number;
+    ungroupedTabs: number;
+    duplicateUrls: number;
+    staleTabsOver24h: number;
+    topDomains: Array<{ domain: string; openTabs: number; recentVisits: number }>;
+    groupTitles: string[];
+    recentDownloadsCount: number;
+    unreadReadingListCount: number;
+    undoFriction: Array<{ choreName: string; count: number; domains: string[] }>;
+    existingChoreNames: string[];
+  },
+  existingChores: Chore[],
+  config: Config,
+): Promise<{
+  choreSuggestions: Array<{
+    id: string;
+    source: 'ai';
+    title: string;
+    reason: string;
+    evidence: string;
+    icon: ReturnType<typeof normalizeChoreIcon>;
+    draft: ChoreDraft;
+  }>;
+  adviceSuggestions: Array<{
+    id: string;
+    source: 'ai';
+    choreId: string;
+    choreName: string;
+    text: string;
+    reason: string;
+  }>;
+}> {
+  const systemPrompt = `You are a proactive Browser Automation Coach for the "Chores" Chrome extension.
+Based ONLY on the user's distilled browser habit summary below, suggest:
+1. 2 to 4 creative, practical new browser chores tailored to the user's real domains and habits (do NOT duplicate existing chores).
+2. 0 to 2 targeted follow-on advice rules for existing chores (matching an exact existing choreName).
+
+Available permissions (pick minimal): ${ALLOWED_PERM_LIST}
+Available icon IDs (NO emojis): ${ALLOWED_ICON_LIST}`;
+
+  const ai = await completeStructured({
+    config,
+    systemPrompt,
+    userText: `Distilled browser summary (privacy-safe, zero page contents):\n\n${JSON.stringify(distilledSummary, null, 2)}`,
+    schema: WorkflowDiscoveryResponseSchema,
+  });
+
+  const choreSuggestions = (ai.choreSuggestions ?? []).slice(0, 4).map((s, idx) => {
+    const inferred = inferPermissionsFromPrompt({
+      prompt: s.prompt,
+      description: s.description,
+      currentPermissions: s.permissions,
+    });
+    return {
+      id: `ai-sug-${Date.now()}-${idx}`,
+      source: 'ai' as const,
+      title: s.title.trim().slice(0, 80),
+      reason: s.reason.trim().slice(0, 240),
+      evidence: (s.evidence || 'Based on your browser habits').trim().slice(0, 120),
+      icon: normalizeChoreIcon(s.icon),
+      draft: {
+        name: s.name.trim().slice(0, 64) || s.title.trim().slice(0, 64),
+        icon: normalizeChoreIcon(s.icon),
+        category: s.category as ChoreCategory,
+        description: s.description.trim().slice(0, 240),
+        prompt: s.prompt.trim(),
+        enabled: false,
+        permissions: normalizePermissions([...s.permissions, ...inferred.permissions]),
+        hostPermissions: normalizeHostPermissions(inferred.hostPermissions),
+        schedule: normalizeSchedule(s.schedule),
+      },
+    };
+  });
+
+  const adviceSuggestions: Array<{
+    id: string;
+    source: 'ai';
+    choreId: string;
+    choreName: string;
+    text: string;
+    reason: string;
+  }> = [];
+  for (const [idx, a] of (ai.adviceSuggestions ?? []).slice(0, 3).entries()) {
+    const match = existingChores.find(
+      (c) => c.name.toLowerCase() === a.choreName.trim().toLowerCase(),
+    );
+    if (!match) continue;
+    adviceSuggestions.push({
+      id: `ai-adv-${Date.now()}-${idx}`,
+      source: 'ai',
+      choreId: match.id,
+      choreName: match.name,
+      text: a.text.trim().slice(0, 320),
+      reason: a.reason.trim().slice(0, 240),
+    });
+  }
+
+  return { choreSuggestions, adviceSuggestions };
+}

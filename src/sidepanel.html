@@ -40,6 +40,10 @@
         Quick Create
       </button>
       <button class="nav-tab" data-tab="gallery">Chore Gallery</button>
+      <button class="nav-tab" data-tab="discover">
+        <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5Z"/></svg>
+        Discover
+      </button>
       <button class="nav-tab" data-tab="history">History &amp; Undo</button>
     </nav>
 
@@ -74,6 +78,19 @@
           <button id="mgr-btn-paused-enable" class="btn btn-primary btn-xs">Turn Back On</button>
           <button id="mgr-btn-paused-snooze" class="btn btn-xs">Resume in 2h</button>
           <button id="mgr-btn-paused-dismiss" class="btn btn-xs btn-icon" aria-label="Keep paused">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- One-click Microphone Setup Banner (shown on #mic-setup) -->
+      <div id="mgr-mic-setup-banner" class="banner banner-undo hidden" role="status">
+        <div class="undo-banner-info">
+          <span id="mgr-mic-setup-text">Allow microphone access once so voice dictation works in the Popup and Side Panel.</span>
+        </div>
+        <div class="chore-actions-right">
+          <button id="mgr-btn-allow-mic" class="btn btn-primary btn-xs">Allow Microphone</button>
+          <button id="mgr-btn-dismiss-mic" class="btn btn-xs btn-icon" aria-label="Dismiss">
             <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></svg>
           </button>
         </div>
@@ -176,6 +193,42 @@
           </div>
         </div>
         <div id="gallery-grid" class="gallery-grid"></div>
+      </section>
+
+      <!-- TAB 3.5: DISCOVER (FOR YOU & SELF-LEARNING INSIGHTS) -->
+      <section id="tab-discover" class="chore-list hidden">
+        <div class="panel">
+          <div class="toolbar-row">
+            <div>
+              <h2 style="margin: 0; font-size: 15px">Discover Workflows &amp; Learned Improvements</h2>
+              <div class="field-hint">Analyzes open tabs, groups, recent history, downloads, and undo signals locally (0 tokens) to suggest personalized chores and standing rules.</div>
+            </div>
+            <div class="chore-actions-right">
+              <button type="button" id="btn-discover-local" class="btn btn-soft btn-xs">Analyze Browser (0-token)</button>
+              <button type="button" id="btn-discover-ai" class="btn btn-primary btn-xs">
+                <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+                Deep AI Suggestions
+              </button>
+            </div>
+          </div>
+          <div id="discover-insights-row" class="insight-grid"></div>
+        </div>
+
+        <div id="discover-advice-panel" class="panel hidden">
+          <div>
+            <h3 style="margin: 0; font-size: 13.5px">Suggested Improvements for Existing Chores</h3>
+            <div class="field-hint">Derived from manual ungroups, undo history, and Sorting Hat memory.</div>
+          </div>
+          <div id="discover-advice-list" class="chore-list"></div>
+        </div>
+
+        <div class="panel">
+          <div>
+            <h3 style="margin: 0; font-size: 13.5px">Suggested New Chores &amp; Workflows</h3>
+            <div class="field-hint">Add any suggestion in one click or open it in the Chore Editor first.</div>
+          </div>
+          <div id="discover-chores-list" class="gallery-grid"></div>
+        </div>
       </section>
 
       <!-- TAB 4: HISTORY & UNDO -->
@@ -284,14 +337,27 @@
                   </button>
                   <input id="ed-feedback-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
                 </div>
-                <button type="button" id="btn-ed-apply-feedback" class="btn btn-primary btn-xs">
-                  <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
-                  Apply Feedback with AI
-                </button>
+                <div class="chore-actions-right">
+                  <button type="button" id="btn-ed-add-advice" class="btn btn-soft btn-xs" title="Save directly to the living Follow-on Advice log (0 tokens)">
+                    <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+                    Save as Advice (0-token)
+                  </button>
+                  <button type="button" id="btn-ed-apply-feedback" class="btn btn-primary btn-xs">
+                    <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"/><path d="M18.5 4v3M17 5.5h3"/></svg>
+                    Apply Feedback with AI
+                  </button>
+                </div>
               </div>
             </div>
             <div id="ed-feedback-voice-status" class="voice-status-bar hidden"></div>
             <div id="ed-feedback-summary" class="chore-last-run status-dryrun hidden"></div>
+            <div id="ed-advice-wrap" class="advice-log-wrap hidden">
+              <div class="toolbar-row">
+                <span class="section-heading" style="margin: 0">Follow-on Advice Log (<span id="ed-advice-count">0</span>)</span>
+                <button type="button" id="btn-ed-bake-advice" class="btn btn-soft btn-xs hidden" title="Compile unbaked follow-on advice into the prompt & 0-token local script">Bake into Script with AI</button>
+              </div>
+              <div id="ed-advice-list" class="advice-chip-list"></div>
+            </div>
           </div>
 
           <div class="row-2">
@@ -471,6 +537,16 @@
               placeholder="// Optional async JS body using await tools.tab_list({ includeAllWindows: true })&#10;// Return { handled: true, summary: '...' }"
             ></textarea>
           </div>
+
+          <!-- Learned Memory Inspector & Reset -->
+          <details id="ed-memory-panel" class="debug-details hidden">
+            <summary class="debug-summary">Learned Memory &amp; Exclusions</summary>
+            <div class="toolbar-row" style="margin-top: 8px">
+              <span class="field-hint">Inspect domains, preferences, or reviewed tabs saved by this chore.</span>
+              <button type="button" id="btn-ed-reset-memory" class="btn btn-danger btn-xs">Reset Memory</button>
+            </div>
+            <div id="ed-memory-content" style="margin-top: 8px"></div>
+          </details>
 
           <div id="ed-dryrun-output" class="chore-last-run status-dryrun hidden"></div>
         </div>

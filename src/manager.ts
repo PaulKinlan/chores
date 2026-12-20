@@ -31,14 +31,17 @@ import {
   type PausedScheduleNotice,
 } from './chore-scheduler';
 import {
+  computeTomorrowMorningMs,
+  escapeHtml,
   formatNextRunLabel,
+  formatResumeLabel,
   normalizeDryRunActions,
+  relativeTime,
   resolveActiveUndoToasts,
   type DryRunActionItem,
 } from './ui-format';
 import {
   ACTIVE_UNDO_TOASTS_KEY,
-  dismissUndoToastById,
   type ActiveUndoToast,
 } from './undo-toast';
 import {
@@ -64,6 +67,7 @@ import type { ActionHistoryEntry } from './action-history';
 import type { AuditEntry, AuditIndexEntry } from './audit';
 import type { AgentLogEvent } from './logger';
 import { formatDebugBundleMarkdown, type ChoresDebugBundle } from './debug-bundle';
+import type { BrowserDiscoveryReport } from './chore-discovery';
 
 const COMMON_OPTIONAL_PERMS: Array<{ id: string; label: string; hint: string }> = [
   { id: 'tabs', label: 'Tabs', hint: 'List, move, pin, mute, close tabs' },
@@ -79,7 +83,7 @@ const COMMON_OPTIONAL_PERMS: Array<{ id: string; label: string; hint: string }> 
   { id: 'contextMenus', label: 'Context Menus', hint: 'Add right-click actions' },
 ];
 
-type WorkspaceTab = 'my-chores' | 'create' | 'gallery' | 'history';
+type WorkspaceTab = 'my-chores' | 'create' | 'gallery' | 'discover' | 'history';
 
 interface DryRunPreviewState {
   summary: string;
@@ -92,6 +96,8 @@ let nextRunById = new Map<string, number>();
 let dryRunPreviewById = new Map<string, DryRunPreviewState>();
 let activeUndoStack: ActiveUndoToast[] = [];
 let pausedNotices: PausedScheduleNotice[] = [];
+let latestDiscoveryReport: BrowserDiscoveryReport | null = null;
+let currentEditorMemory: Record<string, unknown> | null = null;
 let grantedPermsSet = new Set<string>();
 let grantedOriginsSet = new Set<string>();
 let activeTab: WorkspaceTab = 'my-chores';
@@ -114,26 +120,6 @@ function $(id: string): HTMLElement {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing element #${id}`);
   return el;
-}
-
-function escapeHtml(text: string): string {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function relativeTime(ts?: number): string {
-  if (!ts) return 'Never run';
-  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.round(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.round(diffHr / 24)}d ago`;
 }
 
 let toastTimer: number | null = null;
@@ -204,26 +190,6 @@ async function refreshUndoBanner(): Promise<void> {
   }
 }
 
-async function advanceUndoToastStack(dismissedId: string, clearBadgeIfEmpty: boolean): Promise<void> {
-  const remaining = dismissUndoToastById(activeUndoStack, dismissedId);
-  if (remaining.length > 0) {
-    const nextTop = remaining[0];
-    const patch: Record<string, unknown> = {
-      [ACTIVE_UNDO_TOASTS_KEY]: remaining,
-      activeUndoToast: nextTop,
-    };
-    if (nextTop.snapshot) {
-      patch.lastSortSnapshot = nextTop.snapshot;
-    }
-    await chrome.storage.local.set(patch);
-  } else {
-    await chrome.storage.local.remove(ACTIVE_UNDO_TOASTS_KEY);
-    if (clearBadgeIfEmpty) {
-      await sendBg({ type: 'action-toast-dismiss' });
-    }
-  }
-}
-
 async function refreshChoreAlarms(): Promise<void> {
   nextRunById = new Map();
   try {
@@ -241,35 +207,46 @@ async function refreshChoreAlarms(): Promise<void> {
   }
 }
 
+function applyLiveRunStatus(
+  status?: { active?: boolean; statusText?: string; contextSummary?: { actionLabel?: string } },
+  choreName?: string,
+  queueLength = 0,
+): void {
+  const banner = $('mgr-running-banner');
+  if (status?.active) {
+    const name = choreName || status.contextSummary?.actionLabel || '';
+    const detail = status.statusText || 'Running chore...';
+    const prefix = name && !detail.includes(name) ? `${name}: ` : '';
+    const queueSuffix = queueLength > 0 ? ` (+${queueLength} queued)` : '';
+    $('mgr-running-text').textContent = `${prefix}${detail}${queueSuffix}`;
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
 async function refreshRunningStatus(): Promise<void> {
   try {
-    const res = await sendBg<{ active: boolean; status?: { stepLabel?: string; lastTitle?: string } }>({
+    const res = await sendBg<{
+      active: boolean;
+      choreName?: string;
+      queueLength?: number;
+      status?: { active?: boolean; statusText?: string; contextSummary?: { actionLabel?: string } };
+    }>({
       type: 'get-run-status',
     });
-    const banner = $('mgr-running-banner');
     if (res?.active) {
-      $('mgr-running-text').textContent =
-        res.status?.stepLabel || res.status?.lastTitle || 'Running chore...';
-      banner.classList.remove('hidden');
+      applyLiveRunStatus(
+        { ...(res.status ?? {}), active: true },
+        res.choreName,
+        res.queueLength ?? 0,
+      );
     } else {
-      banner.classList.add('hidden');
+      applyLiveRunStatus({ active: false });
     }
   } catch {
     // ignore
   }
-}
-
-function computeTomorrowMorningMs(now = Date.now()): number {
-  const d = new Date(now);
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 0, 0, 0);
-  return d.getTime();
-}
-
-function formatResumeLabel(resumeAt?: number): string | null {
-  if (!resumeAt || resumeAt <= Date.now()) return null;
-  const label = formatNextRunLabel(resumeAt);
-  return label ? label.replace(/^Next\s+/i, 'Resumes ') : null;
 }
 
 function renderPausedBanner(): void {
@@ -375,6 +352,21 @@ function renderMyChores(): void {
         ? `<div class="chore-autopause-banner" role="status">${renderChoreIconSvg('shield', 13)}<div><strong>Auto-paused:</strong> ${escapeHtml(autoPausedReason)}</div></div>`
         : '';
 
+      const adviceCount = chore.adviceLog?.length ?? 0;
+      const topLearning = chore.pendingLearnings?.[0];
+      const learningCardHtml = topLearning
+        ? `<div class="learning-suggestion-card" role="status">
+            <div class="learning-suggestion-body">
+              <strong>Learned from your browser:</strong> ${escapeHtml(topLearning.text)}
+              ${topLearning.reason ? `<div class="field-hint">${escapeHtml(topLearning.reason)}</div>` : ''}
+            </div>
+            <div class="chore-actions-right">
+              <button type="button" class="btn btn-primary btn-xs mgr-approve-learning" data-id="${escapeHtml(chore.id)}" data-learning-id="${escapeHtml(topLearning.id)}">Add Rule</button>
+              <button type="button" class="btn btn-xs mgr-dismiss-learning" data-id="${escapeHtml(chore.id)}" data-learning-id="${escapeHtml(topLearning.id)}">Dismiss</button>
+            </div>
+          </div>`
+        : '';
+
       const showSnoozeStrip =
         !chore.enabled &&
         !autoPausedReason &&
@@ -418,6 +410,7 @@ function renderMyChores(): void {
             ${nextRunLabel ? `<span class="pill pill-next">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(nextRunLabel)}</span>` : ''}
             ${resumeLabel ? `<span class="pill pill-warn">${renderChoreIconSvg('hourglass', 11)} ${escapeHtml(resumeLabel)}</span>` : ''}
             ${modePillHtml}
+            ${adviceCount > 0 ? `<span class="pill pill-accent">${adviceCount} rule${adviceCount === 1 ? '' : 's'}</span>` : ''}
             ${autoPausedReason ? `<span class="pill pill-danger">Auto-paused</span>` : ''}
             ${chore.routine?.enabled && chore.routine?.runOnBoot ? '<span class="pill">Re-runs on boot</span>' : ''}
             ${chore.shortcutSlot ? `<span class="pill">${renderUiIcon('keyboard', 12)} ${escapeHtml(chore.shortcutSlot)}</span>` : ''}
@@ -430,6 +423,7 @@ function renderMyChores(): void {
             }
           </div>
           ${autoPauseBannerHtml}
+          ${learningCardHtml}
           ${snoozeStripHtml}
           ${statusHtml}
           <div class="chore-actions">
@@ -515,6 +509,29 @@ function renderMyChores(): void {
       });
       showToast(res?.message || (res?.ok ? 'Reverted!' : 'Nothing to undo'));
       await refreshUndoBanner();
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.mgr-approve-learning').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await sendBg({
+        type: 'approve-chore-learning',
+        choreId: btn.dataset.id,
+        learningId: btn.dataset.learningId,
+      });
+      showToast('Added learned rule to chore advice!');
+      await loadChores();
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('.mgr-dismiss-learning').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await sendBg({
+        type: 'dismiss-chore-learning',
+        choreId: btn.dataset.id,
+        learningId: btn.dataset.learningId,
+      });
+      await loadChores();
     });
   });
 
@@ -1414,6 +1431,311 @@ function populateEditorFields(chore?: Chore): void {
   updateScheduleFieldVisibility();
 }
 
+function renderEditorAdviceLog(chore?: Chore): void {
+  const wrap = $('ed-advice-wrap');
+  const listEl = $('ed-advice-list');
+  const countEl = $('ed-advice-count');
+  const bakeBtn = $('btn-ed-bake-advice');
+  const entries = chore?.adviceLog ?? [];
+  if (!chore?.id || entries.length === 0) {
+    wrap.classList.add('hidden');
+    listEl.innerHTML = '';
+    countEl.textContent = '0';
+    bakeBtn.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  countEl.textContent = String(entries.length);
+  const hasUnbaked = entries.some((a) => !a.appliedToRoutine);
+  bakeBtn.classList.toggle('hidden', !hasUnbaked);
+
+  listEl.innerHTML = entries
+    .map(
+      (a) => `
+      <div class="advice-item-row">
+        <div style="min-width:0;flex:1">
+          <span>${escapeHtml(a.text)}</span>
+          <span class="pill" style="margin-left:6px;font-size:10px">${escapeHtml(a.source)}${a.appliedToRoutine ? ' · baked' : ''}</span>
+        </div>
+        <button type="button" class="memory-chip-remove ed-remove-advice" data-advice-id="${escapeHtml(a.id)}" aria-label="Remove advice">&times;</button>
+      </div>`,
+    )
+    .join('');
+
+  listEl.querySelectorAll<HTMLButtonElement>('.ed-remove-advice').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!editingChoreId) return;
+      const res = await sendBg<{ ok: boolean; chore?: Chore }>({
+        type: 'remove-chore-advice',
+        choreId: editingChoreId,
+        adviceId: btn.dataset.adviceId,
+      });
+      if (res?.chore) {
+        renderEditorAdviceLog(res.chore);
+        await loadChores();
+      }
+    });
+  });
+}
+
+async function loadEditorMemory(choreId: string): Promise<void> {
+  const panel = $('ed-memory-panel');
+  const content = $('ed-memory-content');
+  panel.classList.remove('hidden');
+  content.innerHTML = `<div class="field-hint">Loading learned memory...</div>`;
+  try {
+    const res = await sendBg<{ ok: boolean; value?: unknown }>({
+      type: 'get-chore-memory',
+      choreId,
+    });
+    const mem = res?.value && typeof res.value === 'object' && !Array.isArray(res.value)
+      ? (res.value as Record<string, unknown>)
+      : null;
+    currentEditorMemory = mem;
+    renderEditorMemory(choreId);
+  } catch {
+    content.innerHTML = `<div class="field-hint">Could not load chore memory.</div>`;
+  }
+}
+
+function renderEditorMemory(choreId: string): void {
+  const content = $('ed-memory-content');
+  const mem = currentEditorMemory;
+  if (!mem || Object.keys(mem).length === 0) {
+    content.innerHTML = `<div class="field-hint">No learned memory stored yet for this chore.</div>`;
+    return;
+  }
+
+  const sections: string[] = [];
+  if (Array.isArray(mem.excludedDomains) && mem.excludedDomains.length > 0) {
+    sections.push(
+      `<div class="memory-chip-group"><div class="field-hint"><strong>Excluded domains</strong> (click &times; to re-allow):</div><div class="chip-row" style="margin-top:4px">${(
+        mem.excludedDomains as unknown[]
+      )
+        .map(
+          (d) =>
+            `<span class="memory-chip">${escapeHtml(String(d))}<button type="button" class="memory-chip-remove ed-mem-rm-domain" data-val="${escapeHtml(String(d))}">&times;</button></span>`,
+        )
+        .join('')}</div></div>`,
+    );
+  }
+  if (mem.domainPreferences && typeof mem.domainPreferences === 'object') {
+    const entries = Object.entries(mem.domainPreferences as Record<string, unknown>);
+    if (entries.length > 0) {
+      sections.push(
+        `<div class="memory-chip-group"><div class="field-hint"><strong>Learned group preferences</strong> (${entries.length}):</div><div class="chip-row" style="margin-top:4px">${entries
+          .slice(0, 20)
+          .map(
+            ([dom, grp]) =>
+              `<span class="memory-chip">${escapeHtml(dom)} &rarr; ${escapeHtml(String(grp))}<button type="button" class="memory-chip-remove ed-mem-rm-pref" data-val="${escapeHtml(dom)}">&times;</button></span>`,
+          )
+          .join('')}</div></div>`,
+      );
+    }
+  }
+  if (mem.evaluatedLooseTabs && typeof mem.evaluatedLooseTabs === 'object') {
+    const count = Object.keys(mem.evaluatedLooseTabs as Record<string, unknown>).length;
+    if (count > 0) {
+      sections.push(
+        `<div class="memory-chip-group"><span class="field-hint">Reviewed standalone tabs cached: <strong>${count}</strong></span> <button type="button" id="btn-ed-mem-clear-loose" class="btn btn-xs">Clear Cache</button></div>`,
+      );
+    }
+  }
+  sections.push(
+    `<details style="margin-top:8px"><summary class="field-hint" style="cursor:pointer">Raw memory JSON</summary><pre class="debug-pre">${escapeHtml(formatDebugJsonPreview(mem, 4000))}</pre></details>`,
+  );
+  content.innerHTML = sections.join('');
+
+  const persistMem = async () => {
+    await sendBg({ type: 'update-chore-memory', choreId, value: currentEditorMemory });
+    renderEditorMemory(choreId);
+    showToast('Updated chore memory');
+  };
+
+  content.querySelectorAll<HTMLButtonElement>('.ed-mem-rm-domain').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!currentEditorMemory || !Array.isArray(currentEditorMemory.excludedDomains)) return;
+      currentEditorMemory.excludedDomains = currentEditorMemory.excludedDomains.filter(
+        (d) => String(d) !== btn.dataset.val,
+      );
+      await persistMem();
+    });
+  });
+  content.querySelectorAll<HTMLButtonElement>('.ed-mem-rm-pref').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!currentEditorMemory || typeof currentEditorMemory.domainPreferences !== 'object' || !currentEditorMemory.domainPreferences) return;
+      delete (currentEditorMemory.domainPreferences as Record<string, unknown>)[btn.dataset.val!];
+      await persistMem();
+    });
+  });
+  document.getElementById('btn-ed-mem-clear-loose')?.addEventListener('click', async () => {
+    if (!currentEditorMemory) return;
+    currentEditorMemory.evaluatedLooseTabs = {};
+    await persistMem();
+  });
+}
+
+function renderDiscoveryReport(report: BrowserDiscoveryReport): void {
+  const insightsEl = $('discover-insights-row');
+  insightsEl.innerHTML = report.insights
+    .map(
+      (ins) => `
+      <div class="insight-card tone-${ins.tone}">
+        <div class="insight-value">${escapeHtml(ins.value)}</div>
+        <div class="insight-label">${escapeHtml(ins.label)}</div>
+        ${ins.detail ? `<div class="insight-detail">${escapeHtml(ins.detail)}</div>` : ''}
+      </div>`,
+    )
+    .join('');
+
+  const advPanel = $('discover-advice-panel');
+  const advList = $('discover-advice-list');
+  if (report.adviceSuggestions.length === 0) {
+    advPanel.classList.add('hidden');
+    advList.innerHTML = '';
+  } else {
+    advPanel.classList.remove('hidden');
+    advList.innerHTML = report.adviceSuggestions
+      .map(
+        (a) => `
+        <div class="history-item">
+          <div style="min-width:0;flex:1">
+            <div class="history-title">${escapeHtml(a.choreName)}: ${escapeHtml(a.text)}</div>
+            <div class="history-sub">${escapeHtml(a.reason)}${a.evidence ? ` · ${escapeHtml(a.evidence)}` : ''} · source: ${escapeHtml(a.source)}</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-xs disc-add-advice" data-chore-id="${escapeHtml(a.choreId)}" data-text="${escapeHtml(a.text)}">Add Rule</button>
+        </div>`,
+      )
+      .join('');
+    advList.querySelectorAll<HTMLButtonElement>('.disc-add-advice').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        await sendBg({
+          type: 'add-chore-advice',
+          choreId: btn.dataset.choreId,
+          text: btn.dataset.text,
+          source: 'observed',
+        });
+        btn.textContent = 'Added';
+        showToast('Added rule to chore Follow-on Advice!');
+        await loadChores();
+      });
+    });
+  }
+
+  const choresEl = $('discover-chores-list');
+  if (report.choreSuggestions.length === 0) {
+    choresEl.innerHTML = `<div class="empty-state" style="grid-column:1/-1">Your browser looks super tidy right now! Try <strong>Deep AI Suggestions</strong> for personalized creative workflows.</div>`;
+    return;
+  }
+  choresEl.innerHTML = report.choreSuggestions
+    .map(
+      (s) => `
+      <article class="chore-card">
+        <div class="chore-card-top">
+          <div class="chore-identity">
+            ${renderChoreIconTile(s.icon, 18)}
+            <div class="chore-title-wrap">
+              <h3 class="chore-name">${escapeHtml(s.title)}</h3>
+              <p class="chore-desc">${escapeHtml(s.reason)}</p>
+            </div>
+          </div>
+        </div>
+        <div class="chore-meta">
+          <span class="pill ${s.source === 'ai' ? 'pill-accent' : 'pill-success'}">${s.source === 'ai' ? 'AI Suggested' : '0-token Pattern'}</span>
+          <span class="pill">${escapeHtml(s.evidence)}</span>
+        </div>
+        <div class="chore-actions">
+          <div class="chore-actions-left">
+            <button type="button" class="btn btn-primary btn-xs disc-install" data-sug-id="${escapeHtml(s.id)}">Add &amp; Enable</button>
+            <button type="button" class="btn btn-xs disc-customize" data-sug-id="${escapeHtml(s.id)}">Customize</button>
+          </div>
+        </div>
+      </article>`,
+    )
+    .join('');
+
+  choresEl.querySelectorAll<HTMLButtonElement>('.disc-install').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const sug = latestDiscoveryReport?.choreSuggestions.find((x) => x.id === btn.dataset.sugId);
+      if (!sug) return;
+      const tpl = sug.templateId ? CHORE_GALLERY.find((t) => t.templateId === sug.templateId) : undefined;
+      const existingMatch = sug.templateId
+        ? chores.find((c) => c.templateId === sug.templateId)
+        : undefined;
+      if (existingMatch) {
+        const permSt = await getChorePermissionStatus(existingMatch);
+        if (!permSt.ready) {
+          const req = await requestChorePermissions(existingMatch, {
+            precomputedStatus: permSt,
+            pendingAction: { kind: 'enable-chore', choreId: existingMatch.id },
+          });
+          if (!req.granted) return;
+        }
+        await sendBg({ type: 'toggle-chore', choreId: existingMatch.id, enabled: true });
+        showToast(`Enabled "${existingMatch.name}"!`);
+      } else {
+        const candidate = tpl ? createChoreFromTemplate(tpl, true) : { ...sug.draft, enabled: true };
+        const req = await requestChorePermissions(
+          {
+            permissions: candidate.permissions ?? [],
+            hostPermissions: candidate.hostPermissions ?? [],
+          },
+          {
+            pendingAction: { kind: 'save-and-enable-chore', chore: candidate },
+          },
+        );
+        await sendBg({ type: 'save-chore', chore: { ...candidate, enabled: req.granted } });
+        showToast(req.granted ? `Added & enabled "${candidate.name}"!` : `Added "${candidate.name}" (paused).`);
+      }
+      await loadChores();
+      switchTab('my-chores');
+    });
+  });
+
+  choresEl.querySelectorAll<HTMLButtonElement>('.disc-customize').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sug = latestDiscoveryReport?.choreSuggestions.find((x) => x.id === btn.dataset.sugId);
+      if (!sug) return;
+      const tpl = sug.templateId ? CHORE_GALLERY.find((t) => t.templateId === sug.templateId) : undefined;
+      const base = tpl ? createChoreFromTemplate(tpl, false) : { ...sug.draft, enabled: false };
+      openEditor({ ...(base as Chore), id: '' });
+      editingChoreId = null;
+      $('editor-title').textContent = `New Chore: ${sug.title}`;
+    });
+  });
+}
+
+async function runBrowserDiscovery(useAi: boolean): Promise<void> {
+  const btn = (useAi ? $('btn-discover-ai') : $('btn-discover-local')) as HTMLButtonElement;
+  btn.disabled = true;
+  const origHtml = btn.innerHTML;
+  btn.textContent = useAi ? 'Analyzing with AI...' : 'Analyzing...';
+  try {
+    const res = await sendBg<{
+      ok: boolean;
+      report?: BrowserDiscoveryReport;
+      aiError?: string;
+      error?: string;
+    }>({ type: 'analyze-browser-discovery', useAi });
+    if (!res?.ok || !res.report) {
+      throw new Error(res?.error || 'Could not analyze browser patterns');
+    }
+    latestDiscoveryReport = res.report;
+    renderDiscoveryReport(res.report);
+    if (res.aiError) {
+      showToast(`AI skipped: ${res.aiError}`);
+    } else if (useAi) {
+      showToast('Updated personalized workflow suggestions!');
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err));
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
+  }
+}
+
 function openEditor(chore?: Chore, options?: { focusFeedback?: boolean }): void {
   const dialog = $('chore-editor-dialog') as HTMLDialogElement;
   editingChoreId = chore?.id ? chore.id : null;
@@ -1428,6 +1750,14 @@ function openEditor(chore?: Chore, options?: { focusFeedback?: boolean }): void 
   fbSummary.classList.add('hidden');
   fbSummary.textContent = '';
   $('ed-feedback-panel').classList.toggle('hidden', !editingChoreId);
+
+  if (editingChoreId && chore) {
+    renderEditorAdviceLog(chore);
+    void loadEditorMemory(editingChoreId);
+  } else {
+    renderEditorAdviceLog(undefined);
+    $('ed-memory-panel').classList.add('hidden');
+  }
 
   $('editor-title').textContent = chore ? `Edit "${chore.name}"` : 'New Custom Chore';
   populateEditorFields(chore);
@@ -1529,10 +1859,13 @@ function switchTab(tab: WorkspaceTab): void {
   $('tab-my-chores').classList.toggle('hidden', tab !== 'my-chores');
   $('tab-create').classList.toggle('hidden', tab !== 'create');
   $('tab-gallery').classList.toggle('hidden', tab !== 'gallery');
+  $('tab-discover').classList.toggle('hidden', tab !== 'discover');
   $('tab-history').classList.toggle('hidden', tab !== 'history');
 
   if (tab === 'history') {
     void loadHistoryTab();
+  } else if (tab === 'discover' && !latestDiscoveryReport) {
+    void runBrowserDiscovery(false);
   }
 }
 
@@ -1547,6 +1880,10 @@ async function consumeNavigationHint(): Promise<void> {
 
   if (nav === 'gallery') {
     switchTab('gallery');
+  } else if (nav === 'discover') {
+    switchTab('discover');
+  } else if (nav === 'mic-setup') {
+    $('mgr-mic-setup-banner').classList.remove('hidden');
   } else if (nav === 'history') {
     switchTab('history');
   } else if (nav === 'create') {
@@ -1581,22 +1918,41 @@ async function init(): Promise<void> {
   // Undo & Running banners
   $('mgr-btn-undo-toast').addEventListener('click', async () => {
     const top = activeUndoStack[0];
-    const res = await sendBg<{ ok: boolean }>({ type: 'action-toast-undo' });
-    if (top) {
-      await advanceUndoToastStack(top.id, false);
-    }
+    const res = await sendBg<{ ok: boolean }>({
+      type: 'action-toast-undo',
+      ...(top?.id ? { toastId: top.id } : {}),
+    });
     showToast(res?.ok ? 'Reverted last chore actions' : 'Nothing to undo');
     await Promise.all([refreshUndoBanner(), loadHistoryTab()]);
   });
   $('mgr-btn-dismiss-toast').addEventListener('click', async () => {
     const top = activeUndoStack[0];
-    if (top) {
-      await advanceUndoToastStack(top.id, true);
-    } else {
-      await sendBg({ type: 'action-toast-dismiss' });
-    }
+    await sendBg({
+      type: 'action-toast-dismiss',
+      ...(top?.id ? { toastId: top.id } : {}),
+    });
     await refreshUndoBanner();
   });
+
+  // One-click Microphone setup banner
+  $('mgr-btn-allow-mic').addEventListener('click', async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      $('mgr-mic-setup-text').textContent = 'Microphone enabled! Voice dictation now works in Popup & Workspace.';
+      $('mgr-btn-allow-mic').classList.add('hidden');
+      showToast('Microphone access granted!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Microphone permission denied');
+    }
+  });
+  $('mgr-btn-dismiss-mic').addEventListener('click', () => {
+    $('mgr-mic-setup-banner').classList.add('hidden');
+  });
+
+  // Discover tab buttons
+  $('btn-discover-local').addEventListener('click', () => void runBrowserDiscovery(false));
+  $('btn-discover-ai').addEventListener('click', () => void runBrowserDiscovery(true));
   $('mgr-btn-stop').addEventListener('click', async () => {
     await sendBg({ type: 'stop-run' });
     showToast('Stopping active run...');
@@ -2066,8 +2422,28 @@ async function init(): Promise<void> {
       renderEditorFeedbackImages();
       updateEditorFeedbackVoiceStatus({ visible: false });
       const summaryEl = $('ed-feedback-summary');
-      summaryEl.innerHTML = `<strong>Updated preview:</strong> ${escapeHtml(res.changeSummary || 'Applied feedback.')}<div class="field-hint" style="margin-top:4px">Review the updated instructions${res.routineUpdated ? ' and 0-token local script' : ''} below, then click Save Chore (or Test Dry Run).</div>`;
+      summaryEl.innerHTML = `<strong>Updated preview:</strong> ${escapeHtml(res.changeSummary || 'Applied feedback.')}<div class="chore-actions-right" style="margin-top:6px"><button type="button" id="btn-ed-preview-fb-dryrun" class="btn btn-soft btn-xs">${renderUiIcon('flask', 12)} Preview Dry Run (Unsaved)</button></div><div class="field-hint" style="margin-top:4px">Review the updated instructions${res.routineUpdated ? ' and 0-token local script' : ''} below, then click Save Chore.</div>`;
       summaryEl.classList.remove('hidden');
+      document.getElementById('btn-ed-preview-fb-dryrun')?.addEventListener('click', async (ev) => {
+        const dBtn = ev.currentTarget as HTMLButtonElement;
+        dBtn.disabled = true;
+        dBtn.textContent = 'Simulating...';
+        try {
+          const entry = await sendBg<AuditEntry>({
+            type: 'dry-run-chore-draft',
+            chore: collectEditorChore(),
+          });
+          const actions = normalizeDryRunActions(
+            (entry as (AuditEntry & { dryRunActions?: unknown }) | undefined)?.dryRunActions,
+          );
+          const out = $('ed-dryrun-output');
+          out.classList.remove('hidden');
+          out.innerHTML = `<strong>Dry-run preview (unsaved):</strong> ${escapeHtml(entry?.summary || 'Simulation complete.')}${renderDryRunActionsListHtml(actions)}`;
+        } finally {
+          dBtn.disabled = false;
+          dBtn.innerHTML = `${renderUiIcon('flask', 12)} Preview Dry Run (Unsaved)`;
+        }
+      });
       showToast('Feedback applied to editor — click Save Chore to keep.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -2075,6 +2451,65 @@ async function init(): Promise<void> {
       btn.disabled = false;
       btn.innerHTML = `${renderUiIcon('sparkles', 12)} Apply Feedback with AI`;
     }
+  });
+
+  $('btn-ed-add-advice').addEventListener('click', async () => {
+    if (!editingChoreId) return;
+    const wasVoice = Boolean(editorFeedbackVoice?.isListening());
+    editorFeedbackVoice?.stop();
+    const text = ($('ed-feedback-input') as HTMLTextAreaElement).value.trim();
+    if (!text) {
+      showToast('Type or speak a standing rule first.');
+      return;
+    }
+    const res = await sendBg<{ ok: boolean; chore?: Chore }>({
+      type: 'add-chore-advice',
+      choreId: editingChoreId,
+      text,
+      source: wasVoice ? 'voice' : 'typed',
+    });
+    if (res?.ok && res.chore) {
+      ($('ed-feedback-input') as HTMLTextAreaElement).value = '';
+      renderEditorAdviceLog(res.chore);
+      showToast('Saved standing rule (0 tokens)!');
+      await loadChores();
+    }
+  });
+
+  $('btn-ed-bake-advice').addEventListener('click', async () => {
+    if (!editingChoreId) return;
+    const btn = $('btn-ed-bake-advice') as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Baking...';
+    try {
+      const res = await sendBg<{
+        ok: boolean;
+        chore?: Chore;
+        changeSummary?: string;
+        routineUpdated?: boolean;
+        error?: string;
+      }>({ type: 'bake-advice-into-chore', choreId: editingChoreId });
+      if (!res?.ok || !res.chore) {
+        throw new Error(res?.error || 'Could not bake advice');
+      }
+      populateEditorFields(res.chore);
+      renderEditorAdviceLog(res.chore);
+      showToast(res.changeSummary || 'Baked follow-on advice into chore & script!');
+      await loadChores();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Bake into Script with AI';
+    }
+  });
+
+  $('btn-ed-reset-memory').addEventListener('click', async () => {
+    if (!editingChoreId) return;
+    await sendBg({ type: 'update-chore-memory', choreId: editingChoreId, value: null });
+    currentEditorMemory = null;
+    renderEditorMemory(editingChoreId);
+    showToast('Cleared learned memory for this chore.');
   });
   $('ed-sched-kind').addEventListener('change', updateScheduleFieldVisibility);
   $('ed-weekdays')
@@ -2239,8 +2674,13 @@ async function init(): Promise<void> {
       if (activeTab === 'history') {
         void loadHistoryTab();
       }
-    } else if (msg?.type === 'agent-log' && activeTab === 'history') {
-      void loadLiveLogs();
+    } else if (msg?.type === 'agent-log') {
+      if (msg.status) {
+        applyLiveRunStatus(msg.status);
+      }
+      if (activeTab === 'history') {
+        void loadLiveLogs();
+      }
     }
   });
   chrome.permissions?.onAdded?.addListener(() => void loadChores());

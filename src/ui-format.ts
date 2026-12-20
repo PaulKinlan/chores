@@ -131,3 +131,48 @@ export function resolveActiveUndoToasts(
 
   return rawList.filter((t) => typeof t.expiresAt !== 'number' || t.expiresAt > nowMs);
 }
+
+/**
+ * Escapes HTML special characters safely for template rendering.
+ */
+export function escapeHtml(text: string): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Formats a past timestamp as a concise relative string.
+ */
+export function relativeTime(ts?: number, nowMs: number = Date.now()): string {
+  if (!ts) return 'Never run';
+  const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.round(diffHr / 24)}d ago`;
+}
+
+/**
+ * Returns local tomorrow at 09:00:00 as epoch ms.
+ */
+export function computeTomorrowMorningMs(now = Date.now()): number {
+  const d = new Date(now);
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * Formats an optional snooze `resumeAt` timestamp as `"Resumes ..."`.
+ */
+export function formatResumeLabel(resumeAt?: number, nowMs: number = Date.now()): string | null {
+  if (!resumeAt || resumeAt <= nowMs) return null;
+  const label = formatNextRunLabel(resumeAt, nowMs);
+  return label ? label.replace(/^Next\s+/i, 'Resumes ') : null;
+}

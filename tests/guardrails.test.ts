@@ -76,6 +76,7 @@ test('normalizeGuardrails, loadGuardrails, and saveGuardrails enforce defaults a
       dailyBudgetUsd: 0,
       maxAutoCloseTabs: 500,
       maxConsecutiveErrors: 50,
+      pauseRemindersEnabled: true,
     },
   );
 
@@ -92,6 +93,7 @@ test('normalizeGuardrails, loadGuardrails, and saveGuardrails enforce defaults a
       dailyBudgetUsd: 2.5,
       maxAutoCloseTabs: 8,
       maxConsecutiveErrors: DEFAULT_GUARDRAILS.maxConsecutiveErrors,
+      pauseRemindersEnabled: DEFAULT_GUARDRAILS.pauseRemindersEnabled,
     });
     assert.deepEqual(mock.store[GUARDRAILS_STORAGE_KEY], saved);
 
