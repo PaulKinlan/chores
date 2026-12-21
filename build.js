@@ -25,7 +25,7 @@ const watch = args.includes('--watch');
 const prod = args.includes('--prod');
 const outDir = 'dist';
 
-const VALID_PROVIDERS = ['google', 'anthropic', 'openai'];
+const VALID_PROVIDERS = ['google', 'anthropic', 'openai', 'chrome-ai'];
 
 function resolveEnabledProviders() {
   const cliArg = args.find((a) => a.startsWith('--providers=') || a.startsWith('--provider='));
@@ -62,6 +62,7 @@ const providerDefines = {
   __PIB_ENABLE_GOOGLE__: enabledProviders.includes('google') ? 'true' : 'false',
   __PIB_ENABLE_ANTHROPIC__: enabledProviders.includes('anthropic') ? 'true' : 'false',
   __PIB_ENABLE_OPENAI__: enabledProviders.includes('openai') ? 'true' : 'false',
+  __PIB_ENABLE_CHROME_AI__: enabledProviders.includes('chrome-ai') ? 'true' : 'false',
 };
 
 if (enabledProviders.length < VALID_PROVIDERS.length) {

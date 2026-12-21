@@ -8,7 +8,7 @@
  *   - Explicit button to open the full Side Panel workspace
  */
 
-import { getConfig, activeKey } from './config';
+import { getConfig, isProviderReady } from './config';
 import {
   getChorePermissionStatus,
   requestChorePermissions,
@@ -19,23 +19,27 @@ import {
 import {
   formatScheduleSummary,
   getPausedScheduleNotices,
-  parseChoreAlarmName,
   type PausedScheduleNotice,
 } from './chore-scheduler';
 import {
   ONBOARDING_STATE_KEY,
-  computeTomorrowMorningMs,
-  escapeHtml,
   formatNextRunLabel,
   formatProviderBadgeLabel,
-  formatResumeLabel,
   normalizeDryRunActions,
-  relativeTime,
   resolveActiveUndoToasts,
   resolveOnboardingPromptKind,
   type DryRunActionItem,
   type OnboardingState,
 } from './ui-format';
+import {
+  applyLiveRunStatusToBanner,
+  collectChoreAlarmTimes,
+  computeSnoozeResumeAt,
+  escapeHtml,
+  formatResumeLabel,
+  relativeTime,
+  type LiveRunBannerPayload,
+} from './ui-chore-actions';
 import {
   ACTIVE_UNDO_TOASTS_KEY,
   type ActiveUndoToast,
@@ -136,13 +140,16 @@ async function openWorkspace(hash = ''): Promise<void> {
 
 async function refreshApiKeyBadge(): Promise<void> {
   const cfg = await getConfig();
-  const hasKey = Boolean(activeKey(cfg));
+  const hasKey = isProviderReady(cfg);
   hasConfiguredApiKey = hasKey;
   const badge = $('btn-key-status');
   badge.textContent = formatProviderBadgeLabel(cfg.provider, hasKey);
   if (hasKey) {
     badge.className = 'pill pill-success';
-    badge.title = `Active model: ${cfg.provider} · ${cfg.model}. Click to change in Settings.`;
+    badge.title =
+      cfg.provider === 'chrome-ai'
+        ? 'Running on-device with Chrome Built-in AI (Gemini Nano — no API key needed).'
+        : `Active model: ${cfg.provider} · ${cfg.model}. Click to change in Settings.`;
   } else {
     badge.className = 'pill pill-warn';
     badge.title = 'Add an API key for AI chores (0-token scripts still work without a key)';
@@ -254,34 +261,11 @@ async function refreshUndoBanner(): Promise<void> {
 }
 
 async function refreshChoreAlarms(): Promise<void> {
-  nextRunById = new Map();
-  try {
-    if (chrome.alarms?.getAll) {
-      const alarms = await chrome.alarms.getAll();
-      for (const alarm of alarms) {
-        const choreId = parseChoreAlarmName(alarm.name);
-        if (choreId && typeof alarm.scheduledTime === 'number') {
-          nextRunById.set(choreId, alarm.scheduledTime);
-        }
-      }
-    }
-  } catch {
-    // ignore
-  }
+  nextRunById = await collectChoreAlarmTimes();
 }
 
-function applyLiveRunStatus(status?: { active?: boolean; statusText?: string; step?: number; contextSummary?: { actionLabel?: string } }, choreName?: string, queueLength = 0): void {
-  const banner = $('running-banner');
-  if (status?.active) {
-    const name = choreName || status.contextSummary?.actionLabel || '';
-    const detail = status.statusText || 'Running chore...';
-    const prefix = name && !detail.includes(name) ? `${name}: ` : '';
-    const queueSuffix = queueLength > 0 ? ` (+${queueLength} queued)` : '';
-    $('running-banner-text').textContent = `${prefix}${detail}${queueSuffix}`;
-    banner.classList.remove('hidden');
-  } else {
-    banner.classList.add('hidden');
-  }
+function applyLiveRunStatus(status?: LiveRunBannerPayload, choreName?: string, queueLength = 0): void {
+  applyLiveRunStatusToBanner($('running-banner'), $('running-banner-text'), status, choreName, queueLength);
 }
 
 async function refreshRunningStatus(): Promise<void> {
@@ -606,12 +590,7 @@ function renderChoresList(): void {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.id!;
       const mode = btn.dataset.mode;
-      const resumeAt =
-        mode === '1h'
-          ? Date.now() + 60 * 60_000
-          : mode === '4h'
-            ? Date.now() + 4 * 60 * 60_000
-            : computeTomorrowMorningMs();
+      const resumeAt = computeSnoozeResumeAt(mode);
       await sendBg({ type: 'snooze-chore', choreId: id, resumeAt });
       showToast(
         mode === 'tomorrow'

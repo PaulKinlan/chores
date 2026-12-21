@@ -207,8 +207,9 @@ export function resolveOnboardingPromptKind(
  * Returns a concise provider badge label suitable for narrow popup/side-panel headers.
  */
 export function formatProviderBadgeLabel(provider: string | undefined, hasKey: boolean): string {
-  if (!hasKey) return 'API Key';
   const norm = (provider ?? '').trim().toLowerCase();
+  if (norm === 'chrome-ai') return 'Chrome AI';
+  if (!hasKey) return 'API Key';
   if (norm === 'google') return 'Gemini';
   if (norm === 'anthropic') return 'Claude';
   if (norm === 'openai') return 'OpenAI';

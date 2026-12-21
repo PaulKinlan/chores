@@ -53,6 +53,7 @@ export const PROVIDER_TOOL_NAMES_BY_PROVIDER: Record<Provider, readonly Provider
   anthropic: ['web_search', 'web_fetch', 'code_execution'],
   google: ['google_search', 'url_context', 'code_execution'],
   openai: ['web_search'],
+  'chrome-ai': [],
 };
 
 /**

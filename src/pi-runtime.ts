@@ -26,10 +26,16 @@ import {
   wrapProviderWithNativeTools,
   type OnGoogleNativeData,
 } from './provider-tools';
+import {
+  CHROME_AI_API,
+  chromeAiProvider,
+  type ChromeAiInvokeFn,
+} from './chrome-ai-provider';
 
 declare const __PIB_ENABLE_GOOGLE__: boolean | undefined;
 declare const __PIB_ENABLE_ANTHROPIC__: boolean | undefined;
 declare const __PIB_ENABLE_OPENAI__: boolean | undefined;
+declare const __PIB_ENABLE_CHROME_AI__: boolean | undefined;
 
 /**
  * Fallback USD pricing per 1M tokens for ad-hoc / custom model IDs whose
@@ -47,7 +53,13 @@ const FALLBACK_PRICING: Record<string, { input: number; output: number }> = {
   'claude-opus-4-8': { input: 5.0, output: 25.0 },
   'claude-opus-4-7': { input: 5.0, output: 25.0 },
   'claude-sonnet-4-6': { input: 3.0, output: 15.0 },
+  'claude-sonnet-4-5': { input: 3.0, output: 15.0 },
+  'claude-opus-4-6': { input: 5.0, output: 25.0 },
   'claude-haiku-4-5': { input: 1.0, output: 5.0 },
+  'gemini-nano': { input: 0, output: 0 },
+  'gemini-2.5-flash': { input: 0.3, output: 2.5 },
+  'gemini-2.5-pro': { input: 1.25, output: 10.0 },
+  'gemini-2.5-flash-lite': { input: 0.1, output: 0.4 },
   'gemini-4-carbon': { input: 4.0, output: 20.0 },
   'gemini-4-neon': { input: 3.0, output: 15.0 },
   'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
@@ -78,6 +90,8 @@ const FALLBACK_PRICING: Record<string, { input: number; output: number }> = {
   'gpt-5.4-mini': { input: 0.75, output: 4.5 },
   'gpt-5.4-nano': { input: 0.2, output: 1.25 },
   'gpt-5.3-codex': { input: 1.75, output: 14.0 },
+  'gpt-4.1': { input: 2.0, output: 8.0 },
+  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
   o3: { input: 2.0, output: 8.0 },
   'o4-mini': { input: 1.1, output: 4.4 },
 };
@@ -114,6 +128,7 @@ export function estimateFallbackCost(
 export interface ExtensionModelsOptions {
   getEnabledProviderTools?: (provider: Provider) => ReadonlySet<string>;
   onGoogleNativeData?: OnGoogleNativeData;
+  chromeAiInvoke?: ChromeAiInvokeFn;
 }
 
 /**
@@ -143,6 +158,9 @@ export function createExtensionModels(options?: ExtensionModelsOptions): Mutable
       wrapProviderWithNativeTools(openaiProvider(), getEnabledTools, onGoogleNativeData),
     );
   }
+  if (typeof __PIB_ENABLE_CHROME_AI__ === 'undefined' || __PIB_ENABLE_CHROME_AI__) {
+    models.setProvider(chromeAiProvider({ invokePrompt: options?.chromeAiInvoke }));
+  }
 
   return models;
 }
@@ -159,6 +177,10 @@ const AD_HOC_PROVIDER_DEFAULTS: Record<Provider, { api: Api; baseUrl: string }> 
   openai: {
     api: 'openai-responses',
     baseUrl: 'https://api.openai.com/v1',
+  },
+  'chrome-ai': {
+    api: CHROME_AI_API,
+    baseUrl: 'chrome://on-device',
   },
 };
 

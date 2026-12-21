@@ -9,7 +9,7 @@
  *   - Native <dialog> Chore Editor (schedule, idle gate, events, shortcuts, scoped permissions, 0-token local script compiler)
  */
 
-import { getConfig, activeKey } from './config';
+import { getConfig, isProviderReady } from './config';
 import {
   createChoreFromTemplate,
   exportChoresJson,
@@ -27,23 +27,28 @@ import { CHORE_GALLERY } from './chore-gallery';
 import {
   formatScheduleSummary,
   getPausedScheduleNotices,
-  parseChoreAlarmName,
   type PausedScheduleNotice,
 } from './chore-scheduler';
 import {
   ONBOARDING_STATE_KEY,
-  computeTomorrowMorningMs,
-  escapeHtml,
   formatNextRunLabel,
   formatProviderBadgeLabel,
-  formatResumeLabel,
   normalizeDryRunActions,
-  relativeTime,
   resolveActiveUndoToasts,
   resolveOnboardingPromptKind,
   type DryRunActionItem,
   type OnboardingState,
 } from './ui-format';
+import {
+  applyLiveRunStatusToBanner,
+  collectChoreAlarmTimes,
+  computeSnoozeResumeAt,
+  copyTextToClipboard,
+  escapeHtml,
+  formatResumeLabel,
+  relativeTime,
+  type LiveRunBannerPayload,
+} from './ui-chore-actions';
 import {
   ACTIVE_UNDO_TOASTS_KEY,
   type ActiveUndoToast,
@@ -156,13 +161,16 @@ async function refreshGrantedPermissions(): Promise<void> {
 
 async function refreshApiKeyBadge(): Promise<void> {
   const cfg = await getConfig();
-  const hasKey = Boolean(activeKey(cfg));
+  const hasKey = isProviderReady(cfg);
   hasConfiguredApiKey = hasKey;
   const badge = $('mgr-key-badge');
   badge.textContent = formatProviderBadgeLabel(cfg.provider, hasKey);
   if (hasKey) {
     badge.className = 'pill pill-success';
-    badge.title = `${cfg.provider} · ${cfg.model}`;
+    badge.title =
+      cfg.provider === 'chrome-ai'
+        ? 'On-device Chrome Built-in AI (Gemini Nano — no API key needed)'
+        : `${cfg.provider} · ${cfg.model}`;
   } else {
     badge.className = 'pill pill-warn';
     badge.title = 'Configure AI provider & API key';
@@ -284,38 +292,15 @@ async function refreshUndoBanner(): Promise<void> {
 }
 
 async function refreshChoreAlarms(): Promise<void> {
-  nextRunById = new Map();
-  try {
-    if (chrome.alarms?.getAll) {
-      const alarms = await chrome.alarms.getAll();
-      for (const alarm of alarms) {
-        const choreId = parseChoreAlarmName(alarm.name);
-        if (choreId && typeof alarm.scheduledTime === 'number') {
-          nextRunById.set(choreId, alarm.scheduledTime);
-        }
-      }
-    }
-  } catch {
-    // ignore
-  }
+  nextRunById = await collectChoreAlarmTimes();
 }
 
 function applyLiveRunStatus(
-  status?: { active?: boolean; statusText?: string; contextSummary?: { actionLabel?: string } },
+  status?: LiveRunBannerPayload,
   choreName?: string,
   queueLength = 0,
 ): void {
-  const banner = $('mgr-running-banner');
-  if (status?.active) {
-    const name = choreName || status.contextSummary?.actionLabel || '';
-    const detail = status.statusText || 'Running chore...';
-    const prefix = name && !detail.includes(name) ? `${name}: ` : '';
-    const queueSuffix = queueLength > 0 ? ` (+${queueLength} queued)` : '';
-    $('mgr-running-text').textContent = `${prefix}${detail}${queueSuffix}`;
-    banner.classList.remove('hidden');
-  } else {
-    banner.classList.add('hidden');
-  }
+  applyLiveRunStatusToBanner($('mgr-running-banner'), $('mgr-running-text'), status, choreName, queueLength);
 }
 
 async function refreshRunningStatus(): Promise<void> {
@@ -642,12 +627,7 @@ function renderMyChores(): void {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.id!;
       const mode = btn.dataset.mode;
-      const resumeAt =
-        mode === '1h'
-          ? Date.now() + 60 * 60_000
-          : mode === '4h'
-            ? Date.now() + 4 * 60 * 60_000
-            : computeTomorrowMorningMs();
+      const resumeAt = computeSnoozeResumeAt(mode);
       await sendBg({ type: 'snooze-chore', choreId: id, resumeAt });
       showToast(
         mode === 'tomorrow'
@@ -1110,27 +1090,6 @@ function formatDebugJsonPreview(val: unknown, maxChars = 8000): string {
     return `${raw.slice(0, maxChars)}\n... [truncated ${raw.length - maxChars} chars — use Copy Run JSON or Download Full JSON for complete output]`;
   } catch {
     return String(val ?? '');
-  }
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
   }
 }
 

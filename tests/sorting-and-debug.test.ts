@@ -242,6 +242,7 @@ test('debug-bundle strictly redacts API keys and secrets from JSON and Markdown 
       google: fakeGoogleKey,
       anthropic: fakeAnthropicKey,
       openai: fakeOpenAiKey,
+      'chrome-ai': '',
     },
     onboarded: true,
     disabledProviderTools: [],

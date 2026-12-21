@@ -1,124 +1,17 @@
 /**
  * Service-worker & extension lifecycle helpers:
- *   1. Prompt capability detectors for install/update bootstrap and browser startup runs
- *   2. Deferred post-API-key onboarding bootstrap tracking
- *   3. Browser startup session-restore event storm cooldown
- *   4. Automatic event-triggered run circuit breaker / rate limiter
- *   5. MV3 service-worker active-run keepalive & pre-kill safety timeout
- *   6. Persisted granted optional permissions cache for cold SW boot visibility
+ *   1. Browser startup session-restore event storm cooldown
+ *   2. Automatic event-triggered run circuit breaker / rate limiter
+ *   3. MV3 service-worker active-run keepalive & pre-kill safety timeout
+ *   4. Persisted granted optional permissions cache for cold SW boot visibility
  */
 
-export const PENDING_BOOTSTRAP_KEY = '__pib_pending_bootstrap';
 export const STARTUP_COOLDOWN_KEY = '__pib_startup_cooldown_until';
 export const EVENT_RUN_HISTORY_KEY = '__pib_event_run_history';
 export const SW_HEARTBEAT_KEY = '__pib_sw_heartbeat';
 export const GRANTED_OPT_PERMS_KEY = '__pib_granted_opt_perms';
 
-export type BootstrapReason = 'install' | 'update';
-
-const UI_FENCE_RE = /```ui\b([\s\S]*?)```/gi;
-const DYNAMIC_UI_WIDGET_TYPE_RE = /"type"\s*:\s*"(?:metrics|table|summary)"/;
-
-// ─── 1. Prompt Lifecycle Capability Detectors ───────────────────────
-
-/**
- * Determines whether a `prompt.md` requires an immediate one-time bootstrap run
- * on extension install or update (e.g., to register context menus, schedule named
- * alarms, seed initial storage state, or populate initial dynamic UI widgets).
- */
-export function promptNeedsBootstrap(promptText: string): boolean {
-  if (!promptText) return false;
-
-  const uiBlocks: string[] = [];
-  const prose = promptText.replace(UI_FENCE_RE, (_match, block: string) => {
-    uiBlocks.push(block ?? '');
-    return '';
-  });
-
-  if (
-    prose.includes('context_menu_create') ||
-    prose.includes('contextMenus') ||
-    prose.includes('alarm_set') ||
-    prose.includes('bootstrapAt') ||
-    /##\s*(?:On\s+install|On\s+bootstrap|Bootstrap|Setup|Initialization|One-time\s+bookkeeping)\b/i.test(prose) ||
-    /\bon\s+(?:first\s+)?install\b/i.test(prose)
-  ) {
-    return true;
-  }
-
-  // Check declarative ```ui blocks for data widgets only when prose mentions ui_update on install/bootstrap
-  if (
-    uiBlocks.length > 0 &&
-    prose.includes('ui_update') &&
-    /\b(?:install|bootstrap)\b/i.test(prose) &&
-    uiBlocks.some((block) => DYNAMIC_UI_WIDGET_TYPE_RE.test(block))
-  ) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Determines whether a `prompt.md` explicitly requests an agent run whenever
- * the browser starts (`chrome.runtime.onStartup`).
- */
-export function promptNeedsStartupRun(promptText: string): boolean {
-  if (!promptText) return false;
-
-  const prose = promptText.replace(UI_FENCE_RE, '');
-  return (
-    /##\s*On\s+startup\b/i.test(prose) ||
-    /\bchrome\.runtime\.onStartup\b/i.test(prose) ||
-    /\bwhen\s+(?:the\s+)?browser\s+starts\b/i.test(prose)
-  );
-}
-
-// ─── 2. Deferred Post-API-Key Bootstrap Tracking ────────────────────
-
-let memoryPendingBootstrap: BootstrapReason | null = null;
-
-export async function setPendingBootstrap(reason: BootstrapReason): Promise<void> {
-  memoryPendingBootstrap = reason;
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
-      await chrome.storage.local.set({ [PENDING_BOOTSTRAP_KEY]: reason });
-    }
-  } catch {
-    // Keep in-memory fallback if storage is unavailable
-  }
-}
-
-export async function getPendingBootstrap(): Promise<BootstrapReason | null> {
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
-      const stored = await chrome.storage.local.get(PENDING_BOOTSTRAP_KEY);
-      const val = stored?.[PENDING_BOOTSTRAP_KEY];
-      if (val === 'install' || val === 'update') {
-        memoryPendingBootstrap = val;
-        return val;
-      }
-      memoryPendingBootstrap = null;
-      return null;
-    }
-  } catch {
-    // Fall back to module memory if storage read fails
-  }
-  return memoryPendingBootstrap;
-}
-
-export async function clearPendingBootstrap(): Promise<void> {
-  memoryPendingBootstrap = null;
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.remove) {
-      await chrome.storage.local.remove(PENDING_BOOTSTRAP_KEY);
-    }
-  } catch {
-    // Ignore
-  }
-}
-
-// ─── 3. Session-Restore Startup Cooldown ────────────────────────────
+// ─── 1. Session-Restore Startup Cooldown ────────────────────────────
 
 let memoryStartupCooldownUntil = 0;
 

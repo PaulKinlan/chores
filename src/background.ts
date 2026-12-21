@@ -25,10 +25,12 @@ import {
   getConfig,
   getStaticConfig,
   activeKey,
+  isLocalProvider,
   type Config,
   type Provider,
   type StaticConfig,
 } from './config';
+import { checkChromeAiAvailability, isChromeAiUsable } from './chrome-ai-provider';
 import {
   writeAudit,
   getAuditIndex,
@@ -1174,6 +1176,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
       } else if (msgType === 'test-provider') {
         sendResponse(await testProvider(msg.config as Partial<Config>));
+      } else if (msgType === 'check-chrome-ai') {
+        const availability = await checkChromeAiAvailability();
+        sendResponse({ ok: true, availability, usable: isChromeAiUsable(availability) });
       } else if (msgType === 'complete-onboarding') {
         sendResponse({ ok: true, bootstrapTriggered: false });
       } else if (msgType === 'get-audit-index') {
@@ -2478,7 +2483,7 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
   const allowedProviders =
     staticCfg.providers?.allowed && staticCfg.providers.allowed.length > 0
       ? staticCfg.providers.allowed
-      : (['anthropic', 'google', 'openai'] as Provider[]);
+      : (['google', 'anthropic', 'openai', 'chrome-ai'] as Provider[]);
 
   const effectiveProvider: Provider =
     patch?.provider && allowedProviders.includes(patch.provider)
@@ -2493,6 +2498,23 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
     model: effectiveModel,
     keys: { ...base.keys, ...(patch?.keys ?? {}) },
   };
+  if (isLocalProvider(cfg.provider)) {
+    const availability = await checkChromeAiAvailability();
+    if (!isChromeAiUsable(availability)) {
+      return {
+        runId,
+        startedAt,
+        finishedAt: Date.now(),
+        trigger: 'onboarding-test',
+        status: 'skipped',
+        provider: cfg.provider,
+        model: cfg.model,
+        summary: `Chrome Built-in AI status is "${availability}". Enable chrome://flags/#prompt-api-for-gemini-nano in Chrome 138+ (or choose a cloud provider).`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+    }
+  }
   const apiKey = activeKey(cfg);
   if (!apiKey) {
     return {

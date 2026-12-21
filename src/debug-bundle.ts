@@ -69,6 +69,7 @@ export interface RedactedDebugConfig {
   model: string;
   onboarded: boolean;
   disabledProviderTools: string[];
+  chromeAiSelected: boolean;
   configuredKeys: {
     anthropic: boolean;
     google: boolean;
@@ -84,6 +85,7 @@ export function redactConfigForDebug(cfg: Config): RedactedDebugConfig {
     disabledProviderTools: Array.isArray(cfg.disabledProviderTools)
       ? [...cfg.disabledProviderTools]
       : [],
+    chromeAiSelected: cfg.provider === 'chrome-ai',
     configuredKeys: {
       anthropic: Boolean(cfg.keys?.anthropic?.trim()),
       google: Boolean(cfg.keys?.google?.trim()),

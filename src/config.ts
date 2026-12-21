@@ -13,28 +13,7 @@
  * used at run time.
  */
 
-export type Provider = 'anthropic' | 'google' | 'openai';
-
-export interface AgentSettingOption {
-  label: string;
-  value: string;
-}
-
-export interface AgentSettingField {
-  id: string;
-  label: string;
-  hint?: string;
-  description?: string;
-  type: 'boolean' | 'select';
-  default: boolean | string;
-  options?: AgentSettingOption[];
-}
-
-export interface AgentSettingsConfig {
-  storageKey: string;
-  title?: string;
-  fields: AgentSettingField[];
-}
+export type Provider = 'anthropic' | 'google' | 'openai' | 'chrome-ai';
 
 export interface UIConfig {
   // Global / Cross-surface
@@ -181,7 +160,6 @@ export interface ExtensionConfig {
   };
   ui?: Partial<UIConfig>;
   themeConfig?: Record<string, unknown>;
-  agentSettings?: AgentSettingsConfig | null;
   features?: {
     showAgentUI?: boolean;
     showAuditUI?: boolean;
@@ -220,68 +198,52 @@ export interface Config {
   ui: UIConfig;
   /** Optional custom theme tokens from config.json. */
   themeConfig?: Record<string, unknown>;
-  /** Optional custom agent setting definitions from config.json. */
-  agentSettings?: AgentSettingsConfig | null;
 }
 
 /**
  * Curated model IDs surfaced in the options-page model picker and default
- * static configuration, newest / most capable first.
+ * static configuration. Publicly available GA/preview models are listed first
+ * so new users do not hit 404 model errors on first test.
  */
 export const PROVIDER_MODELS: Record<Provider, string[]> = {
   anthropic: [
-    'claude-sonnet-5-5',
-    'claude-opus-5-5',
-    'claude-fable-5-2',
-    'claude-haiku-5-5',
-    'claude-fable-5-1',
-    'claude-fable-5',
-    'claude-opus-5',
-    'claude-sonnet-5',
-    'claude-opus-4-8',
-    'claude-opus-4-7',
     'claude-sonnet-4-6',
     'claude-haiku-4-5',
+    'claude-opus-4-7',
+    'claude-sonnet-4-5',
+    'claude-opus-4-6',
+    'claude-opus-4-8',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-haiku-5-5',
   ],
   google: [
-    'gemini-4-hydrogen',
-    'gemini-4-neon',
-    'gemini-4-carbon',
-    'gemini-4-argon',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash-lite',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
   ],
   openai: [
-    'gpt-6.2-sol',
-    'gpt-6.2-astra',
-    'gpt-6.1-sol',
-    'gpt-6.1-terra',
-    'gpt-6-astra',
-    'gpt-6-sol',
-    'gpt-6-luna',
-    'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'gpt-5.6-luna',
-    'gpt-5.6',
-    'gpt-5.5',
-    'gpt-5.5-pro',
-    'gpt-5.4',
-    'gpt-5.4-pro',
     'gpt-5.4-mini',
+    'gpt-5.4',
     'gpt-5.4-nano',
-    'gpt-5.3-codex',
-    'o3',
+    'gpt-4.1-mini',
+    'gpt-4.1',
     'o4-mini',
+    'o3',
+    'gpt-5.3-codex',
+    'gpt-6.2-sol',
+    'gpt-6.1-sol',
   ],
+  'chrome-ai': ['gemini-nano'],
 };
 
-export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSettings' | 'permissions' | 'prompt' | 'pack_hash' | 'showAgentUI' | 'showAuditUI' | 'themeConfig'>> & {
-  agentSettings: AgentSettingsConfig | null;
+export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'permissions' | 'prompt' | 'pack_hash' | 'showAgentUI' | 'showAuditUI' | 'themeConfig'>> & {
   themeConfig?: Record<string, unknown>;
   permissions?: {
     allowed?: string[];
@@ -296,12 +258,12 @@ export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSetting
   prompt: 'prompt.md',
   pack_hash: '',
   providers: {
-    allowed: ['anthropic', 'google', 'openai'],
+    allowed: ['google', 'anthropic', 'openai', 'chrome-ai'],
     default: 'google',
     lockProvider: false,
   },
   models: {
-    default: 'gemini-4-hydrogen',
+    default: 'gemini-2.5-flash',
     lockModel: false,
     allowCustomModelInput: true,
     allowed: PROVIDER_MODELS,
@@ -319,7 +281,6 @@ export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSetting
     blocked: [],
   },
   ui: DEFAULT_UI_CONFIG,
-  agentSettings: null,
   features: {
     showAgentUI: true,
     showAuditUI: true,
@@ -426,7 +387,6 @@ export async function getExtensionConfig(): Promise<ExtensionConfig> {
           ...rawUi,
           ...resolvedFeatures,
         },
-        agentSettings: data.agentSettings ?? null,
         features: {
           ...DEFAULT_STATIC_CONFIG.features,
           ...rawFeatures,
@@ -487,7 +447,7 @@ export const getStaticConfig = getExtensionConfig;
 
 export function isPolicyLocked(policy: StaticConfig): boolean {
   if (policy.providers?.lockProvider) return true;
-  if (policy.providers?.allowed && policy.providers.allowed.length < 3) return true;
+  if (policy.providers?.allowed && policy.providers.allowed.length < 4) return true;
   if (policy.models?.lockModel) return true;
   if (policy.models?.allowCustomModelInput === false) return true;
   if (policy.schedule?.lockSchedule) return true;
@@ -500,16 +460,20 @@ export function isPolicyLocked(policy: StaticConfig): boolean {
  */
 export const PROVIDER_DEFAULTS: Record<Provider, { model: string; hint: string }> = {
   anthropic: {
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-4-6',
     hint: 'Get a key at https://console.anthropic.com/ (format: sk-ant-…)',
   },
   google: {
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-2.5-flash',
     hint: 'Get a key at https://aistudio.google.com/ (use GOOGLE_GENERATIVE_AI_API_KEY-style key)',
   },
   openai: {
-    model: 'gpt-6.2-sol',
+    model: 'gpt-5.4-mini',
     hint: 'Get a key at https://platform.openai.com/api-keys (format: sk-…)',
+  },
+  'chrome-ai': {
+    model: 'gemini-nano',
+    hint: 'Runs locally on-device using Chrome Built-in AI (Gemini Nano) — no API key or cloud upload required.',
   },
 };
 
@@ -517,6 +481,7 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   anthropic: 'Anthropic (Claude)',
   google: 'Google (Gemini)',
   openai: 'OpenAI (GPT)',
+  'chrome-ai': 'Chrome Built-in AI (Local)',
 };
 
 /**
@@ -524,13 +489,14 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
  *   - the options page, to show the user where their key will be sent
  *   - optional CSP tightening (future: per-provider narrowed connect-src)
  *
- * The manifest ships with all three in `connect-src` so the user can
+ * The manifest ships with all cloud endpoints in `connect-src` so the user can
  * switch providers without editing the manifest.
  */
 export const PROVIDER_ENDPOINTS: Record<Provider, string> = {
   anthropic: 'https://api.anthropic.com',
   google: 'https://generativelanguage.googleapis.com',
   openai: 'https://api.openai.com',
+  'chrome-ai': 'On-device (Chrome Prompt API)',
 };
 
 interface ManifestExtras {
@@ -539,23 +505,16 @@ interface ManifestExtras {
   alarm_minutes?: number;
 }
 
-const FALLBACKS: Omit<Config, 'keys' | 'ui' | 'agentSettings'> = {
+const FALLBACKS: Omit<Config, 'keys' | 'ui'> = {
   provider: 'google',
-  model: 'gemini-4-hydrogen',
+  model: 'gemini-2.5-flash',
   alarmMinutes: 30,
   onboarded: false,
   disabledProviderTools: [],
 };
 
-export interface StudioLiveOverride {
-  enabled: boolean;
-  projectId: string;
-  name: string;
-  version: string;
-  prompt: string;
-  config?: Partial<StaticConfig>;
-  manifest?: Record<string, unknown>;
-  updatedAt: number;
+export function isLocalProvider(provider: Provider): boolean {
+  return provider === 'chrome-ai';
 }
 
 export async function getConfig(): Promise<Config> {
@@ -563,21 +522,7 @@ export async function getConfig(): Promise<Config> {
     prompt_in_a_box?: ManifestExtras;
   };
   const m = manifest.prompt_in_a_box ?? {};
-  const baseStaticCfg = await getStaticConfig();
-
-  let staticCfg: StaticConfig = baseStaticCfg;
-  if (baseStaticCfg.ui?.showStudio === true) {
-    const overrideRes = await chrome.storage.local.get('studioLiveOverride');
-    const liveOverride = overrideRes.studioLiveOverride as StudioLiveOverride | undefined;
-    if (liveOverride?.enabled && liveOverride.config) {
-      staticCfg = {
-        ...baseStaticCfg,
-        ...liveOverride.config,
-        ui: { ...(baseStaticCfg.ui || {}), ...(liveOverride.config.ui || {}) },
-        features: { ...(baseStaticCfg.features || {}), ...(liveOverride.config.features || {}) },
-      };
-    }
-  }
+  const staticCfg: StaticConfig = await getStaticConfig();
 
   const stored = await chrome.storage.local.get([
     'provider',
@@ -591,7 +536,7 @@ export async function getConfig(): Promise<Config> {
   // Determine allowed providers from static configuration.
   const allowedProviders = (staticCfg.providers?.allowed && staticCfg.providers.allowed.length > 0)
     ? staticCfg.providers.allowed
-    : (['anthropic', 'google', 'openai'] as Provider[]);
+    : (['google', 'anthropic', 'openai', 'chrome-ai'] as Provider[]);
 
   let provider: Provider;
   if (staticCfg.providers?.lockProvider) {
@@ -707,63 +652,7 @@ export async function getConfig(): Promise<Config> {
     disabledProviderTools,
     ui,
     themeConfig: staticCfg.themeConfig,
-    agentSettings: staticCfg.agentSettings ?? null,
   };
-}
-
-/**
- * Resolves the packaged prompt file path from static config (`config.prompt`),
- * falling back to `'prompt.md'` and rejecting path traversal or absolute URLs.
- */
-export function resolvePromptPath(cfg?: ExtensionConfig | null): string {
-  const raw = typeof cfg?.prompt === 'string' ? cfg.prompt.trim() : '';
-  if (!raw) return 'prompt.md';
-  const cleaned = raw.replace(/^\/+/, '');
-  if (!cleaned || cleaned.includes('..') || /^[a-z]+:/i.test(cleaned)) {
-    return 'prompt.md';
-  }
-  return cleaned;
-}
-
-export const LEGACY_AGENT_SETTINGS_KEY = 'agentSettingsValues';
-
-/**
- * Resolves the chrome.storage.local key for agent settings using `agentSettings.storageKey`
- * when declared, falling back to the legacy `'agentSettingsValues'` key.
- */
-export function getAgentSettingsStorageKey(agentSettings?: AgentSettingsConfig | null): string {
-  const raw = typeof agentSettings?.storageKey === 'string' ? agentSettings.storageKey.trim() : '';
-  if (!raw || raw.startsWith('__pib_')) {
-    return LEGACY_AGENT_SETTINGS_KEY;
-  }
-  return raw;
-}
-
-export async function readAgentSettingsValues(
-  agentSettings?: AgentSettingsConfig | null,
-): Promise<Record<string, unknown>> {
-  const primaryKey = getAgentSettingsStorageKey(agentSettings);
-  const keys = primaryKey === LEGACY_AGENT_SETTINGS_KEY
-    ? [primaryKey]
-    : [primaryKey, LEGACY_AGENT_SETTINGS_KEY];
-  const stored = await chrome.storage.local.get(keys);
-  const primaryVal = stored[primaryKey];
-  if (primaryVal && typeof primaryVal === 'object' && !Array.isArray(primaryVal)) {
-    return { ...(primaryVal as Record<string, unknown>) };
-  }
-  const legacyVal = stored[LEGACY_AGENT_SETTINGS_KEY];
-  if (legacyVal && typeof legacyVal === 'object' && !Array.isArray(legacyVal)) {
-    return { ...(legacyVal as Record<string, unknown>) };
-  }
-  return {};
-}
-
-export async function writeAgentSettingsValues(
-  agentSettings: AgentSettingsConfig | null | undefined,
-  values: Record<string, unknown>,
-): Promise<void> {
-  const primaryKey = getAgentSettingsStorageKey(agentSettings);
-  await chrome.storage.local.set({ [primaryKey]: values });
 }
 
 export async function setConfig(patch: Partial<Config>): Promise<void> {
@@ -782,9 +671,20 @@ export async function setConfig(patch: Partial<Config>): Promise<void> {
   await chrome.storage.local.set(clean as Record<string, unknown>);
 }
 
-/** The active API key for the currently-selected provider. */
+/**
+ * The active API key for the currently-selected provider.
+ * For the zero-key on-device Chrome Built-in AI provider, returns a non-empty
+ * sentinel string so downstream readiness checks succeed cleanly.
+ */
 export function activeKey(cfg: Config): string {
+  if (isLocalProvider(cfg.provider)) {
+    return 'chrome-ai-local';
+  }
   return cfg.keys[cfg.provider] ?? '';
+}
+
+export function isProviderReady(cfg: Config): boolean {
+  return isLocalProvider(cfg.provider) || Boolean(activeKey(cfg).trim());
 }
 
 function mergeKeys(
@@ -794,5 +694,6 @@ function mergeKeys(
     anthropic: stored?.anthropic ?? '',
     google: stored?.google ?? '',
     openai: stored?.openai ?? '',
+    'chrome-ai': '',
   };
 }

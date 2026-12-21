@@ -10,6 +10,7 @@ import {
   setConfig,
   getStaticConfig,
   isPolicyLocked,
+  isLocalProvider,
   activeKey,
   PROVIDER_DEFAULTS,
   PROVIDER_MODELS,
@@ -87,7 +88,13 @@ function normalizeGuardrailSettings(raw: unknown): GuardrailSettings {
 let currentConfig: Config;
 let staticCfg: StaticConfig;
 let currentProvider: Provider = 'google';
-let draftKeys: Record<Provider, string> = { anthropic: '', google: '', openai: '' };
+let draftKeys: Record<Provider, string> = {
+  anthropic: '',
+  google: '',
+  openai: '',
+  'chrome-ai': '',
+};
+let chromeAiStatusLabel = 'On-device · No key';
 let currentGuardrails: GuardrailSettings = { ...DEFAULT_GUARDRAILS };
 let allAuditIndex: AuditIndexEntry[] = [];
 
@@ -359,13 +366,21 @@ const PROVIDER_TOOLS_BY_PROVIDER: Record<Provider, ProviderToolDef[]> = {
   openai: [
     { name: 'web_search', label: 'Web search', desc: 'OpenAI web search (Responses API).' },
   ],
+  'chrome-ai': [],
 };
 
 function renderProviderTools(): void {
+  const fieldset = $('providerToolsFieldset');
   const grid = $('providerToolsGrid');
   if (!grid) return;
   grid.innerHTML = '';
   const defs = PROVIDER_TOOLS_BY_PROVIDER[currentProvider] || [];
+  if (fieldset) {
+    const allowedByPolicy =
+      staticCfg.features?.showProviderTools !== false &&
+      currentConfig.ui?.showProviderTools !== false;
+    fieldset.style.display = allowedByPolicy && defs.length > 0 ? '' : 'none';
+  }
   const disabled = new Set(currentConfig.disabledProviderTools);
   const isLocked = Boolean(staticCfg.providerTools?.lockProviderTools);
 
@@ -410,7 +425,7 @@ function renderProviderGrid(): void {
 
   const allowedProviders = (staticCfg.providers?.allowed && staticCfg.providers.allowed.length > 0)
     ? staticCfg.providers.allowed
-    : (['anthropic', 'google', 'openai'] as Provider[]);
+    : (['google', 'anthropic', 'openai', 'chrome-ai'] as Provider[]);
 
   const isLocked = Boolean(staticCfg.providers?.lockProvider);
 
@@ -421,10 +436,13 @@ function renderProviderGrid(): void {
     card.dataset.provider = key;
     card.setAttribute('aria-pressed', String(key === currentProvider));
 
+    const isLocal = isLocalProvider(key);
     const hasKey = Boolean(currentConfig.keys[key]?.trim());
-    const keyBadgeHtml = hasKey
-      ? `<div class="key-badge ready"><span class="dot"></span><span>Key saved</span></div>`
-      : `<div class="key-badge missing"><span class="dot"></span><span>No key</span></div>`;
+    const keyBadgeHtml = isLocal
+      ? `<div class="key-badge ready" id="chromeAiGridBadge"><span class="dot"></span><span>${escapeHtml(chromeAiStatusLabel)}</span></div>`
+      : hasKey
+        ? `<div class="key-badge ready"><span class="dot"></span><span>Key saved</span></div>`
+        : `<div class="key-badge missing"><span class="dot"></span><span>No key</span></div>`;
 
     card.innerHTML = `
       <div class="label-row">
@@ -447,14 +465,37 @@ function renderProviderGrid(): void {
 
     grid.appendChild(card);
   }
+
+  if (allowedProviders.includes('chrome-ai')) {
+    void chrome.runtime
+      .sendMessage({ type: 'check-chrome-ai' })
+      .then((res: { ok?: boolean; availability?: string; usable?: boolean } | undefined) => {
+        if (!res?.ok) return;
+        chromeAiStatusLabel = res.usable
+          ? 'Ready · On-device'
+          : `On-device (${res.availability || 'unavailable'})`;
+        const badge = document.getElementById('chromeAiGridBadge');
+        if (badge) {
+          badge.className = `key-badge ${res.usable ? 'ready' : 'missing'}`;
+          badge.innerHTML = `<span class="dot"></span><span>${escapeHtml(chromeAiStatusLabel)}</span>`;
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 function renderActiveProvider(): void {
+  const isLocal = isLocalProvider(currentProvider);
+  const apiKeyFieldGroup = $('apiKeyFieldGroup');
+  if (apiKeyFieldGroup) {
+    const policyShowsKey = currentConfig.ui?.showApiKeyInput !== false;
+    apiKeyFieldGroup.style.display = policyShowsKey && !isLocal ? '' : 'none';
+  }
   const apiKeyInput = $('apiKey') as HTMLInputElement;
   const toggleKeyBtn = $('toggleApiKey');
   if (apiKeyInput) {
     apiKeyInput.type = 'password';
-    apiKeyInput.value = draftKeys[currentProvider] ?? '';
+    apiKeyInput.value = isLocal ? '' : (draftKeys[currentProvider] ?? '');
   }
   if (toggleKeyBtn) {
     toggleKeyBtn.textContent = 'Show';
@@ -535,8 +576,10 @@ function renderActiveProvider(): void {
     }
   }
 
-  const hint = PROVIDER_DEFAULTS[currentProvider].hint +
-    ` · key sent only to ${PROVIDER_ENDPOINTS[currentProvider]}`;
+  const hint = isLocal
+    ? PROVIDER_DEFAULTS[currentProvider].hint
+    : PROVIDER_DEFAULTS[currentProvider].hint +
+      ` · key sent only to ${PROVIDER_ENDPOINTS[currentProvider]}`;
   const apiKeyHint = $('apiKeyHint');
   if (apiKeyHint) apiKeyHint.textContent = hint;
 }
@@ -637,8 +680,11 @@ function wireEventHandlers(): void {
       try {
         const patch = collectConfig();
         const guardrails = collectGuardrails();
-        const hasActiveKey = Boolean(patch.provider && patch.keys?.[patch.provider]?.trim());
-        await setConfig(hasActiveKey ? { ...patch, onboarded: true } : patch);
+        const isReady = Boolean(
+          patch.provider &&
+            (isLocalProvider(patch.provider) || patch.keys?.[patch.provider]?.trim()),
+        );
+        await setConfig(isReady ? { ...patch, onboarded: true } : patch);
         await chrome.storage.local.set({ [GUARDRAILS_STORAGE_KEY]: guardrails });
         currentConfig = await getConfig();
         currentGuardrails = guardrails;
@@ -648,7 +694,7 @@ function wireEventHandlers(): void {
         renderGuardrails();
 
         await chrome.runtime.sendMessage({ type: 'reschedule-alarm' }).catch(() => {});
-        if (hasActiveKey) {
+        if (isReady) {
           void chrome.runtime
             .sendMessage({ type: 'complete-onboarding' })
             .then(() => refreshAudit())
@@ -657,10 +703,10 @@ function wireEventHandlers(): void {
         toast('Settings saved');
 
         const onboardingEl = $('onboarding');
-        if (onboardingEl && (hasActiveKey || currentConfig.onboarded)) {
+        if (onboardingEl && (isReady || currentConfig.onboarded)) {
           onboardingEl.hidden = true;
         }
-        await refreshPostKeyDiscoverCard(hasActiveKey);
+        await refreshPostKeyDiscoverCard(isReady);
       } catch (err) {
         toast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       } finally {
@@ -777,8 +823,11 @@ function collectConfig(): Partial<Config> {
     anthropic: (draftKeys.anthropic ?? currentConfig.keys.anthropic ?? '').trim(),
     google: (draftKeys.google ?? currentConfig.keys.google ?? '').trim(),
     openai: (draftKeys.openai ?? currentConfig.keys.openai ?? '').trim(),
-    [currentProvider]: apiKeyValue,
+    'chrome-ai': '',
   };
+  if (!isLocalProvider(currentProvider)) {
+    keys[currentProvider] = apiKeyValue;
+  }
   return {
     provider: currentProvider,
     model,

@@ -649,8 +649,9 @@ export function checkNoEmojisInFiles(rootDir, files = CHORES_EMOJI_CHECK_FILES) 
  * unavailable.
  *
  * @param {string} rootDir
+ * @param {boolean} [requireE2e]
  */
-async function runOptionalE2eSmokeCheck(rootDir) {
+async function runOptionalE2eSmokeCheck(rootDir, requireE2e = false) {
   let chromium;
   try {
     const pw = await import('playwright');
@@ -661,7 +662,7 @@ async function runOptionalE2eSmokeCheck(rootDir) {
       chromium = pwCore.chromium;
     } catch {
       return {
-        status: 'skipped',
+        status: requireE2e ? 'failed' : 'skipped',
         message: 'Playwright is not installed locally; skipping headless Chromium extension boot check.',
       };
     }
@@ -669,7 +670,7 @@ async function runOptionalE2eSmokeCheck(rootDir) {
 
   if (!chromium) {
     return {
-      status: 'skipped',
+      status: requireE2e ? 'failed' : 'skipped',
       message: 'Playwright Chromium launcher unavailable; skipping E2E check.',
     };
   }
@@ -692,28 +693,40 @@ async function runOptionalE2eSmokeCheck(rootDir) {
     }
     const extensionId = new URL(sw.url()).host;
 
-    const page = await context.newPage();
-    const pageErrors = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-    await page.goto(`chrome-extension://${extensionId}/dist/popup.html`, {
-      waitUntil: 'domcontentloaded',
-      timeout: 10000,
-    });
+    const pagesToCheck = ['dist/popup.html', 'dist/sidepanel.html', 'dist/options.html'];
+    const allErrors = [];
+    for (const relPath of pagesToCheck) {
+      const page = await context.newPage();
+      const pageErrors = [];
+      page.on('pageerror', (err) => pageErrors.push(`${relPath}: ${err.message}`));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') {
+          pageErrors.push(`${relPath} [console.error]: ${msg.text()}`);
+        }
+      });
+      await page.goto(`chrome-extension://${extensionId}/${relPath}`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 10000,
+      });
+      await page.waitForTimeout(300);
+      await page.close();
+      allErrors.push(...pageErrors);
+    }
 
-    if (pageErrors.length > 0) {
+    if (allErrors.length > 0) {
       return {
         status: 'failed',
-        message: `Popup page errors during E2E boot: ${pageErrors.join('; ')}`,
+        message: `Extension page errors during E2E boot:\n  - ${allErrors.join('\n  - ')}`,
       };
     }
 
     return {
       status: 'passed',
-      message: `Service worker and popup booted cleanly (extensionId=${extensionId}).`,
+      message: `Service worker and ${pagesToCheck.length} UI pages booted cleanly (extensionId=${extensionId}).`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (/Executable doesn't exist|Failed to launch|ENOENT|browserType\.launch/i.test(msg)) {
+    if (!requireE2e && /Executable doesn't exist|Failed to launch|ENOENT|browserType\.launch/i.test(msg)) {
       return {
         status: 'skipped',
         message: `Chromium binary unavailable locally (${msg.split('\n')[0]}); skipping E2E check.`,
@@ -735,9 +748,9 @@ async function runOptionalE2eSmokeCheck(rootDir) {
  * Runs the complete MV3 verification suite against `rootDir`.
  *
  * @param {string} rootDir
- * @param {{ e2e?: boolean }} [options]
+ * @param {{ e2e?: boolean, requireE2e?: boolean }} [options]
  */
-export async function runVerifyMv3(rootDir, { e2e = false } = {}) {
+export async function runVerifyMv3(rootDir, { e2e = false, requireE2e = false } = {}) {
   const results = [];
 
   // 1. Manifest V3 & referenced assets
@@ -824,7 +837,7 @@ export async function runVerifyMv3(rootDir, { e2e = false } = {}) {
 
   // 6. Optional --e2e check
   if (e2e) {
-    const e2eRes = await runOptionalE2eSmokeCheck(rootDir);
+    const e2eRes = await runOptionalE2eSmokeCheck(rootDir, requireE2e);
     results.push({
       name: 'Playwright Chromium unpacked extension boot (--e2e)',
       status: e2eRes.status,
@@ -846,7 +859,8 @@ const isCliEntry =
 if (isCliEntry) {
   const repoRoot = resolve(dirname(currentFile), '..');
   const e2e = process.argv.includes('--e2e');
-  const { ok, results } = await runVerifyMv3(repoRoot, { e2e });
+  const requireE2e = process.argv.includes('--require-e2e');
+  const { ok, results } = await runVerifyMv3(repoRoot, { e2e, requireE2e });
 
   for (const r of results) {
     const tag = r.status === 'passed' ? '[PASS]' : r.status === 'skipped' ? '[SKIP]' : '[FAIL]';

@@ -449,6 +449,12 @@ async function invokeBuiltinAiInOffscreen(
         const res = await (fn as (...a: unknown[]) => unknown).apply(api, args);
         return { ok: true, result: res };
       }
+      if (effectiveAction === 'availability' && typeof api.capabilities === 'function') {
+        const caps = (await (api.capabilities as () => Promise<{ available?: string }>)()) as
+          | { available?: string }
+          | undefined;
+        return { ok: true, result: caps?.available ?? 'unavailable' };
+      }
       return { ok: true, result: 'unavailable' };
     }
 

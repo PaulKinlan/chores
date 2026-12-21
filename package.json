@@ -16,6 +16,7 @@
     "test": "node scripts/run-tests.js",
     "icons": "node scripts/gen-icons.js",
     "verify:mv3": "node scripts/verify-mv3.js",
+    "verify:mv3:e2e": "node scripts/verify-mv3.js --e2e --require-e2e",
     "pack": "node scripts/pack.js"
   },
   "dependencies": {
